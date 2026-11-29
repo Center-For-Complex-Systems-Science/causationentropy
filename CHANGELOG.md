@@ -25,6 +25,7 @@
 - Optional futility early stopping in `shuffle_test` (`early_stop=True`). It is only available when calling `shuffle_test` directly (#41).
 - Multiple-testing corrections `bonferroni_correction`, `benjamini_hochberg_correction`, `benjamini_yekutieli_correction`, `adaptive_bh_correction` and `estimate_null_proportion`, plus `apply_test_correction` to correct the p-values of a discovered network after discovery (adds a `P_Adjusted` column to `network_to_dataframe`). Discovery itself does not apply a correction (#37).
 - Tutorials and expanded theory documentation (#30, #49, #50).
+- Reproducible Gaussian oCSE versus PCMCI benchmark with fixed seeds, graph-recovery metrics and runtime measurements (#56).
 
 ### Changed
 - NumPy 2 is now required (#34), so Python 3.8 is no longer supported.
@@ -32,12 +33,21 @@
 - The k-NN conditional mutual information estimator uses Chebyshev distance by default; `metric` now defaults to `None` in `discover_network` and `conditional_mutual_information`, which picks each estimator's own default. This changes results for `information="knn"` (#48).
 - `causationentropy` no longer imports its `tests` package (#34).
 
+### Performance
+- Conditioned Gaussian CMI now computes one joint correlation matrix and extracts the required submatrices (#43).
+
 ### Fixed
+- kNN MI and CMI estimators use deterministic tie-breaking noise to handle repeated observations. Marginal kNN MI also defaults to Chebyshev distance (#53).
+- Returning non-significant links no longer changes the significant edges through additional random number consumption (#54).
+- Poisson entropy no longer truncates mixed-rate inputs prematurely and handles zero probabilities without producing NaN from 0 * log(0) (#68).
 - KDE entropy with `bandwidth="silverman"` or `"scott"` now scales features by a robust spread estimate and applies the entropy Jacobian correction, making MI/CMI invariant to measurement units (#62). Explicit numeric bandwidths remain in the original data units.
 - `Compute_TPR_FPR` no longer counts diagonal entries as false positives, which could push the FPR above 1. This changes reported FPR values (#38).
 - `kde_entropy` now stays in log space, so low-density samples no longer turn the entropy into `-inf` (#42).
 - The conditional Poisson estimator now uses full covariance submatrices (`np.ix_`) instead of only their diagonal entries, which changes its values (#42). The sign change made in the same PR broke Poisson discovery and is reverted in #51.
 - Compatibility with current NumPy and Matplotlib releases (#25).
+
+### Documentation
+- Corrected the sequential-testing description to match standard and alternative oCSE behavior (#67).
 
 ### CI
 - Run the Python 3.9 job on `ubuntu-22.04`; `ubuntu-latest` (Ubuntu 26.04)

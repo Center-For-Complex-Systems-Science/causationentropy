@@ -5,12 +5,14 @@ version = 1.1.0
 """
 
 import copy
+import warnings
 from typing import Dict, Tuple, Union
 
 import networkx as nx
 import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
+from scipy.stats import rankdata
 from sklearn.linear_model import Lasso, LassoLarsIC
 
 from causationentropy.core.information.conditional_mutual_information import (
@@ -900,8 +902,8 @@ def backward(
     return S
 
 
-def _build_z_neighbors(Z, shuffle_neighbors):
-    """Build local nearest-neighbor candidate sets in conditioning space Z."""
+def _build_z_neighbors(Z, shuffle_neighbors, rng):
+    """Build local donor sets in rank-normalized conditioning space."""
     Z = np.asarray(Z, dtype=float)
     if Z.ndim == 1:
         Z = Z.reshape(-1, 1)
@@ -910,9 +912,13 @@ def _build_z_neighbors(Z, shuffle_neighbors):
         raise ValueError("Z must contain at least one sample.")
     if shuffle_neighbors < 1:
         raise ValueError("shuffle_neighbors must be at least 1.")
+    if not np.isfinite(Z).all():
+        raise ValueError("Z must contain only finite values.")
     k = min(int(shuffle_neighbors), n_samples)
-    tree = cKDTree(Z)
-    neighbors = tree.query(Z, k=k, p=np.inf, eps=0.0)[1]
+    Z_search = rankdata(Z, axis=0, method="average") / n_samples
+    Z_search += 1e-10 * rng.standard_normal(Z_search.shape)
+    tree = cKDTree(Z_search)
+    neighbors = tree.query(Z_search, k=k, p=np.inf, eps=0.0)[1]
     neighbors = np.asarray(neighbors, dtype=np.int64)
     if neighbors.ndim == 1:
         neighbors = neighbors.reshape(-1, 1)
@@ -974,7 +980,8 @@ def shuffle_test(
     r"""Test conditional mutual information with permutation surrogates.
 
     When the conditioning set Z is non-empty, surrogate predictors are generated
-    by reassigning rows of X only among local nearest neighbors in Z-space. This
+    by reassigning rows of X among nearest neighbors in rank-normalized Z-space.
+    Small random jitter breaks distance ties in the neighbor search. This
     approximately preserves the X-Z dependence structure under the conditional
     independence null. When Z is absent, the function falls back to an ordinary
     global row permutation.
@@ -999,7 +1006,8 @@ def shuffle_test(
     alpha : float, default=0.05
         Significance level.
     n_shuffles : int, default=500
-        Number of surrogate draws.
+        Number of surrogate draws. A warning is issued if the minimum
+        attainable corrected p-value exceeds alpha.
     rng : int, numpy.random.Generator, or None
         Random seed or generator.
     information : str, default='gaussian'
@@ -1067,6 +1075,15 @@ def shuffle_test(
         raise ValueError("n_shuffles must be at least 1.")
     if shuffle_neighbors < 1:
         raise ValueError("shuffle_neighbors must be at least 1.")
+    minimum_p_value = 1 / (n_shuffles + 1)
+    if minimum_p_value > alpha:
+        warnings.warn(
+            f"n_shuffles={n_shuffles} is too small for alpha={alpha}: "
+            "the minimum attainable p-value exceeds alpha. No candidate "
+            "can pass this test; increase n_shuffles.",
+            UserWarning,
+            stacklevel=2,
+        )
     if not np.isfinite(observed_cmi):
         return _indeterminate_shuffle_result(observed_cmi)
 
@@ -1077,7 +1094,7 @@ def shuffle_test(
     if Z is not None:
         Z_array = np.asarray(Z)
         if Z_array.size > 0 and shuffle_neighbors < len(X):
-            neighbors = _build_z_neighbors(Z_array, shuffle_neighbors)
+            neighbors = _build_z_neighbors(Z_array, shuffle_neighbors, rng)
 
     exceedances = 0
     n_completed = n_shuffles

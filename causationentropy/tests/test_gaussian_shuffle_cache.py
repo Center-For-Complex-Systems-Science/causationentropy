@@ -171,3 +171,77 @@ def test_discover_network_gaussian_cache_preserves_graph(monkeypatch, seed):
             rtol=1e-10,
             equal_nan=True,
         )
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_shuffle_cache_uses_correct_donor_mode(monkeypatch, local):
+    import causationentropy.core.discovery as discovery
+
+    rng = np.random.default_rng(72)
+    X = rng.normal(size=(120, 2))
+    Y = rng.normal(size=(120, 1))
+    Z = rng.normal(size=(120, 2))
+
+    observed = gaussian_conditional_mutual_information(X, Y, Z)
+    donors = np.repeat(np.arange(60), 2)
+
+    if local:
+        monkeypatch.setattr(
+            discovery,
+            "_restricted_permutation",
+            lambda neighbors, rng: donors.copy(),
+        )
+
+    settings = dict(
+        n_shuffles=30,
+        alpha=0.05,
+        rng=81,
+        information="gaussian",
+        shuffle_neighbors=5 if local else len(X),
+    )
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(GaussianShuffleCache, "build", lambda *args: None)
+        baseline = shuffle_test(X, Y, Z, observed, **settings)
+
+    original = GaussianShuffleCache.evaluate
+    calls = []
+
+    def tracked(self, indices, is_permutation=True, observed_cmi=None):
+        calls.append((indices.copy(), is_permutation))
+        return original(
+            self,
+            indices,
+            is_permutation=is_permutation,
+            observed_cmi=observed_cmi,
+        )
+
+    monkeypatch.setattr(GaussianShuffleCache, "evaluate", tracked)
+
+    optimized = shuffle_test(X, Y, Z, observed, **settings)
+
+    assert len(calls) == settings["n_shuffles"]
+
+    for indices, is_permutation in calls:
+        assert is_permutation == (not local)
+        if local:
+            np.testing.assert_array_equal(indices, donors)
+            assert np.unique(indices).size < len(indices)
+        else:
+            assert np.unique(indices).size == len(indices)
+
+    for key in (
+        "Pass",
+        "P_value",
+        "N_Completed",
+        "N_Exceeded",
+        "Early_Stopped",
+    ):
+        assert optimized[key] == baseline[key]
+
+    np.testing.assert_allclose(
+        optimized["Threshold"],
+        baseline["Threshold"],
+        atol=1e-10,
+        rtol=1e-10,
+    )

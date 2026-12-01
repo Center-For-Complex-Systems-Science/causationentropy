@@ -118,6 +118,16 @@ Standard-path conditioning is corrected independently of screening; see
 baseline for a meaningful comparison. Existing positional arguments retain
 their order; pass the new retention control by name.
 
+Both searches delegate significance decisions to the current shared upstream
+``shuffle_test``. With non-empty conditioning, local restricted permutations
+replace global shuffling; the full-budget decision uses the add-one Monte Carlo
+p-value rather than a percentile cutoff. The screening score and parent-superset
+objective are unchanged. Compare the two methods with the same estimator,
+permutation budget, conditioning contract and upstream revision. A reduction in
+CMI calls alone does not establish a wall-clock speedup, especially after upstream
+Gaussian CMI optimizations. Earlier results from the global-permutation backend
+must not be interpreted as results for the new backend.
+
 Evaluation distinguishes three quantities:
 
 * True-parent recall: the fraction of generating external parent-lag pairs in

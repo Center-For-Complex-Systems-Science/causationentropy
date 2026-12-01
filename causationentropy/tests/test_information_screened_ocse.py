@@ -41,6 +41,7 @@ def test_information_screened_rescue_then_maps_refined_support(monkeypatch):
     def fake_standard(x, _y, z_init, _rng, **kwargs):
         captured["screened"] = x.copy()
         captured["z_init"] = z_init.copy()
+        assert kwargs["preserve_history"] is True
         # Return the second column of the screened matrix.
         return [1]
 
@@ -263,7 +264,7 @@ def test_backward_preserves_initial_conditioning_for_screened_refinement(monkeyp
         np.testing.assert_allclose(z[:, :2], Z_init)
 
 
-def test_standard_discovery_does_not_retest_target_history(monkeypatch):
+def test_standard_discovery_preserves_legacy_candidate_universe(monkeypatch):
     calls = []
 
     def fake_standard(X, Y, Z_init, rng, *args, **kwargs):
@@ -286,11 +287,11 @@ def test_standard_discovery_does_not_retest_target_history(monkeypatch):
 
     assert len(calls) == 3
     for X_candidates, Z_init in calls:
-        assert X_candidates.shape == (38, 4)
+        assert X_candidates.shape == (38, 6)
         assert Z_init.shape == (38, 2)
-        for candidate in X_candidates.T:
-            assert not any(
-                np.array_equal(candidate, conditioned) for conditioned in Z_init.T
+        for conditioned in Z_init.T:
+            assert any(
+                np.array_equal(candidate, conditioned) for candidate in X_candidates.T
             )
 
 
@@ -341,14 +342,11 @@ def test_discover_network_preserves_legacy_positional_arguments():
         only_return_significant=False,
     )
     assert nx.utils.graphs_equal(positional, named)
-    assert positional.number_of_edges() == 6
+    assert positional.number_of_edges() == 9
 
 
-@pytest.mark.parametrize("method", ["standard", "information_screened"])
 @pytest.mark.parametrize("only_significant", [True, False])
-def test_reporting_preserves_each_targets_history(
-    monkeypatch, method, only_significant
-):
+def test_reporting_preserves_each_targets_history(monkeypatch, only_significant):
     """Deferred reporting must not reuse the final target's baseline or mask."""
     data = np.random.default_rng(33).normal(size=(40, 3))
     calls = []
@@ -362,9 +360,6 @@ def test_reporting_preserves_each_targets_history(
         return 0.5
 
     monkeypatch.setattr(
-        discovery, "standard_optimal_causation_entropy", Mock(return_value=[0])
-    )
-    monkeypatch.setattr(
         discovery,
         "information_screened_optimal_causation_entropy",
         Mock(return_value=[0]),
@@ -373,7 +368,7 @@ def test_reporting_preserves_each_targets_history(
     monkeypatch.setattr(discovery, "shuffle_test", Mock(return_value={"P_value": 0.01}))
     graph = discovery.discover_network(
         data,
-        method=method,
+        method="information_screened",
         max_lag=2,
         only_return_significant=only_significant,
     )
@@ -383,8 +378,9 @@ def test_reporting_preserves_each_targets_history(
     assert all(source != target for source, target in graph.edges())
 
 
-def test_standard_passes_history_to_backward(monkeypatch):
-    """The standard method, including restricted refinement, forwards its baseline."""
+@pytest.mark.parametrize("preserve_history", [False, True])
+def test_refinement_history_is_explicit(monkeypatch, preserve_history):
+    """Legacy standard and screened refinement must keep distinct contracts."""
     data = np.random.default_rng(0).normal(size=(40, 4))
     backward = Mock(return_value=[0])
     monkeypatch.setattr(discovery, "standard_forward", Mock(return_value=[0]))
@@ -394,13 +390,17 @@ def test_standard_passes_history_to_backward(monkeypatch):
         data[:, [2]],
         data[:, [3]],
         np.random.default_rng(1),
+        preserve_history=preserve_history,
     )
-    np.testing.assert_array_equal(backward.call_args.kwargs["Z_init"], data[:, [3]])
+    if preserve_history:
+        np.testing.assert_array_equal(backward.call_args.kwargs["Z_init"], data[:, [3]])
+    else:
+        assert backward.call_args.kwargs["Z_init"] is None
 
 
 @pytest.mark.parametrize("method", ["standard", "information_screened"])
 def test_reporting_mode_keeps_selected_edges_identical(method):
-    """Compose the history correction with deferred reporting's RNG guarantee."""
+    """Preserve selected-edge RNG behavior for legacy and screened methods."""
     rng = np.random.default_rng(12)
     data = rng.normal(size=(120, 3))
     data[1:, 1] = 0.9 * data[:-1, 0] + 0.1 * rng.normal(size=119)

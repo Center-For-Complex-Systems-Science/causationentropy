@@ -243,13 +243,8 @@ def discover_network(
             for tau in range(1, max_lag + 1):
                 Z_init.append(series[max_lag - tau : T - tau, i])  # lagged Y_i
             Z_init = np.column_stack(Z_init)  # shape: (T - max_lag, max_lag)
-            # Target-history lags are already in Z_init; do not retest them.
-            candidate_ids = [
-                idx for idx, (source, _lag) in enumerate(feature_names) if source != i
-            ]
-            X_candidates = X_lagged[:, candidate_ids]
-            S_local = standard_optimal_causation_entropy(
-                X_candidates,
+            S = standard_optimal_causation_entropy(
+                X_lagged,
                 Y,
                 Z_init,
                 rng,
@@ -261,9 +256,6 @@ def discover_network(
                 k_means,
                 bandwidth,
             )
-            S = [candidate_ids[idx] for idx in S_local]
-            output_base = Z_init
-            report_candidate_ids = candidate_ids
         if method == "alternative":
             S = alternative_optimal_causation_entropy(
                 X_lagged,
@@ -321,8 +313,8 @@ def discover_network(
             Y_target = Y  # target variable
 
             # Conditioning set: all other selected predictors for this target.
-            # Standard and screened oCSE keep the target-history baseline used
-            # throughout forward/backward refinement.
+            # Screened oCSE keeps the target-history baseline used throughout
+            # forward/backward refinement; legacy methods keep their semantics.
             other_selected = [idx for idx in S if idx != s]
             Z_selected = X_lagged[:, other_selected] if other_selected else None
             if output_base is None:
@@ -455,6 +447,8 @@ def standard_optimal_causation_entropy(
     metric="euclidean",
     k_means=5,
     bandwidth="silverman",
+    *,
+    preserve_history=False,
 ):
     r"""
     Execute the standard optimal Causation Entropy algorithm with initial conditioning set.
@@ -489,6 +483,11 @@ def standard_optimal_causation_entropy(
     information : str, default='gaussian'
         Information measure estimator type.
 
+    preserve_history : bool, default=False
+        Retain the fixed initial conditioning set during backward refinement.
+        The screened pathway enables this option. The default preserves the
+        existing standard-oCSE behavior.
+
     Returns
     -------
     S : list of int
@@ -510,7 +509,7 @@ def standard_optimal_causation_entropy(
         metric,
         k_means,
         bandwidth,
-        Z_init=Z_init,
+        Z_init=Z_init if preserve_history else None,
     )
 
     return S
@@ -779,6 +778,7 @@ def information_screened_optimal_causation_entropy(
         metric=metric,
         k_means=k_means,
         bandwidth=bandwidth,
+        preserve_history=True,
     )
     return [screened[int(local_idx)] for local_idx in refined_local]
 

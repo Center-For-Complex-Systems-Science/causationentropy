@@ -113,12 +113,16 @@ stage still performs the significance-based causal selection.
 Current Scope
 =============
 
-Standard-path conditioning is corrected independently of screening; see
-:doc:`standard_oce`. Both full and restricted searches must use that same
-baseline for a meaningful comparison. Existing positional arguments retain
-their order; pass the new retention control by name.
+The screened pathway excludes target self-lags from the candidate universe and
+retains target history through backward refinement and edge reporting. These
+conditioning choices apply only to the new pathway; the existing public
+``method="standard"`` retains its current behavior. For an apples-to-apples
+screening benchmark, run full external-candidate refinement with the same
+history-preserving option as restricted refinement. Do not conflate that
+controlled baseline with the legacy public standard method. Existing positional
+arguments retain their order; pass the new retention control by name.
 
-Both searches delegate significance decisions to the current shared upstream
+Both matched searches delegate significance decisions to the current shared upstream
 ``shuffle_test``. With non-empty conditioning, local restricted permutations
 replace global shuffling; the full-budget decision uses the add-one Monte Carlo
 p-value rather than a percentile cutoff. The screening score and parent-superset

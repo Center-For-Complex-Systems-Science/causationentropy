@@ -7,32 +7,6 @@ of the causation entropy framework. This method begins with an initial condition
 typically consisting of lagged values of the target variable, and systematically builds 
 the causal predictor set through forward selection and backward elimination phases.
 
-Conditioning Consistency Correction
-==================================
-
-The standard-path changes accompanying information-screened oCSE are a separate
-correctness correction, not a screening operation. Both the full and restricted
-standard-oCSE searches use the following contract:
-
-* Target-history lags are fixed background variables, not selectable candidates.
-* Forward selection, backward elimination, and reported edge CMI/p-values all
-  preserve that same target-history baseline.
-* With ``only_return_significant=False``, all external candidates are reported;
-  target self-lags remain excluded. Background arrays and candidate indices are
-  saved separately for each target before deferred edge reporting.
-
-Previously, standard discovery could retest a lag already present in its
-conditioning set, then drop the initial history during backward elimination
-and edge reporting. Correcting this can change selected edges, CMI values,
-p-values, self-lag output, and seeded results. It is an intentional observable
-correction to the default method, not a claim of numerical backward compatibility.
-The alternative method still starts without a history baseline.
-
-``screen_retention`` is appended after the existing ``discover_network``
-parameters, preserving their positional binding. Comparisons of full versus
-screened oCSE must use the same corrected standard-path implementation; otherwise
-conditioning corrections could be mistaken for screening improvements.
-
 Mathematical Foundation
 =======================
 
@@ -91,23 +65,17 @@ This incorporates the autoregressive structure of the target variable.
 
 3. **Significance Testing:** Perform permutation test for :math:`H_0: I(X_{j^*}^{(t-\tau^*)}; X_i^{(t)} | \mathbf{Z}_i^{(t)}) = 0`
 
-   - With non-empty conditioning, use the upstream local restricted permutation
-     in rank-normalized conditioning space; with no conditioning, use global
-     row permutations.
-   - Compute null CMI values and the add-one Monte Carlo p-value:
-
-     .. math::
-
-        p = \frac{1 + \#\{I_{\mathrm{null}} \geq I_{\mathrm{obs}}\}}{N_{\mathrm{perm}}+1}.
+   - Generate :math:`N_{\text{perm}}` permutations of :math:`X_{j^*}^{(t-\tau^*)}`
+   - Compute null distribution: :math:`\{\text{CMI}_{\text{perm}}^{(k)}\}_{k=1}^{N_{\text{perm}}}`
+   - Determine threshold: :math:`\theta = \text{percentile}(\{\text{CMI}_{\text{perm}}^{(k)}\}, 100(1-\alpha_{\text{forward}}))`
 
 4. **Selection Decision:**
 
    .. math::
 
-      \text{Accept } X_{j^*}^{(t-\tau^*)} \text{ if } p \leq \alpha_{\text{forward}}.
+      \text{Accept } X_{j^*}^{(t-\tau^*)} \text{ if } \text{CMI}_{j^*,\tau^*} \geq \theta
 
-5. **Conditioning Set Update:** Remove the tested candidate from the remaining
-   set whether accepted or rejected. If accepted, update:
+5. **Conditioning Set Update:** If accepted, update:
 
    .. math::
 
@@ -140,7 +108,7 @@ For each selected predictor :math:`X_j^{(t-\tau)} \in \mathbf{S}_i` (in random o
 
    .. math::
 
-      \text{Remove } X_j^{(t-\tau)} \text{ if } p > \alpha_{\text{backward}}.
+      \text{Remove } X_j^{(t-\tau)} \text{ if } \text{CMI}_{j,\tau} < \theta_{\text{backward}}
 
 Key Properties
 ==============
@@ -281,9 +249,11 @@ Here's a conceptual implementation of the standard oCSE forward selection:
        selected = []
        Z_current = Z_init.copy()
        
-       remaining = list(range(n_predictors))
-       while remaining:
+       while True:
            # Evaluate remaining candidates
+           remaining = [i for i in range(n_predictors) if i not in selected]
+           if not remaining:
+               break
                
            cmi_values = []
            for j in remaining:
@@ -300,9 +270,8 @@ Here's a conceptual implementation of the standard oCSE forward selection:
            significant = permutation_test(X_best, Y, Z_current, 
                                         best_cmi, alpha, n_shuffles)
            
-           remaining.remove(best_idx)
            if not significant:
-               continue
+               break
                
            # Accept and update
            selected.append(best_idx)

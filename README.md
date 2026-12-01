@@ -1,12 +1,12 @@
 # CausationEntropy
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![Documentation Status](https://readthedocs.org/projects/causationentropy/badge/?version=stable)](https://causationentropy.readthedocs.io/en/stable/?badge=stable)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Documentation Status](https://app.readthedocs.org/projects/causationentropy/badge/?version=stable)](https://causationentropy.readthedocs.io/en/stable/)
 [![codecov](https://codecov.io/gh/Center-For-Complex-Systems-Science/causationentropy/branch/main/graph/badge.svg)](https://app.codecov.io/gh/Center-For-Complex-Systems-Science/causationentropy)
-[![Tests](https://github.com/kslote1/causationentropy/workflows/Tests/badge.svg)](https://github.com/kslote1/causationentropy/actions)
+[![Tests](https://github.com/Center-For-Complex-Systems-Science/causationentropy/workflows/Tests/badge.svg)](https://github.com/Center-For-Complex-Systems-Science/causationentropy/actions)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17047565.svg)](https://doi.org/10.5281/zenodo.17047565)
-
+[<img src="https://cdn.simpleicons.org/discord/5865F2" alt="Join our Discord" width="32">](https://discord.gg/JG673qbatV)
 
 A Python library for discovering causal networks from time series data using **Optimal Causation Entropy (oCSE)**.
 
@@ -50,7 +50,7 @@ pip install -e .
 python -m pytest causationentropy/tests/ --cov=causationentropy
 ```
 
-With overage loally:
+With coverage locally:
 ```bash
 python -m pytest causationentropy/tests/ --cov=causationentropy --cov-report=xml --cov-report=term-missing -v
 ```
@@ -101,6 +101,7 @@ network = discover_network(
     alpha_backward=0.05,        # Backward elimination significance
     n_shuffles=200,             # Permutation test iterations
     random_state=42,            # Permutation-test seed; pass None or another int for independent replicates
+    only_return_significant=True,  # False also returns the tested, non-significant links (Significant column)
 )
 ```
 
@@ -126,8 +127,10 @@ discovered = discover_network(data)
 - **Multiple Algorithms**: Standard, alternative, information lasso, and lasso variants of oCSE
 - **Flexible Information Estimators**: Gaussian, k-NN, KDE, geometric k-NN, and Poisson methods  
 - **Statistical Rigor**: Permutation-based significance testing with comprehensive test coverage
-- **Synthetic Data**: Built-in generators for testing and validation
-- **Visualization**: Network plotting and analysis tools
+- **Multiple-Testing Correction**: Post-discovery Bonferroni, Benjamini-Hochberg, Benjamini-Yekutieli and adaptive BH correction of edge p-values
+- **Confidence Intervals**: Moving-block and stationary bootstrap intervals for conditional mutual information
+- **Synthetic Data**: Built-in generators for testing and validation, including data generated from a networkx graph you choose
+- **Visualization**: Network plotting, delay-analysis plots and analysis tools
   
 ## Mathematical Foundation
 
@@ -147,9 +150,9 @@ The algorithm implements a two-phase approach:
 
 📚 **[Read the full documentation on ReadTheDocs](https://causationentropy.readthedocs.io/)**
 
-- **[API Reference](https://causationentropy.readthedocs.io/en/latest/api/)**: Complete function and class documentation
-- **[User Guide](https://causationentropy.readthedocs.io/en/latest/user_guide/)**: Detailed tutorials and examples
-- **[Theory](https://causationentropy.readthedocs.io/en/latest/theory/)**: Mathematical background and algorithms
+- **[API Reference](https://causationentropy.readthedocs.io/en/latest/api/network_discovery.html)**: Complete function and class documentation
+- **[User Guide](https://causationentropy.readthedocs.io/en/latest/tutorials/index.html)**: Detailed tutorials and examples
+- **[Theory](https://causationentropy.readthedocs.io/en/latest/theory/index.html)**: Mathematical background and algorithms
 - **Examples**: Check the `notebooks/` directory
 - **Research Papers**: See the `theory glossary` in the [documentation](https://causationentropy.readthedocs.io/en/latest/theory/index.html)
 
@@ -171,12 +174,15 @@ We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guid
 If you use this library in your research, please cite:
 
 ```bibtex
-   @misc{slote2025causationentropy,
-     author  = {Slote, Kevin and Fish, Jeremie and Bollt, Erik},
-     title   = {CausationEntropy: A Python Library for Causal Discovery},
-     url     = {https://github.com/Center-For-Complex-Systems-Science/causationentropy},
-     doi     = {10.5281/zenodo.17047565}
-   }
+@misc{slote2026causationentropypythonicoptimalcausation,
+      title={CausationEntropy: Pythonic Optimal Causation Entropy}, 
+      author={Kevin Slote and Jeremie Fish and Erik Bollt},
+      year={2026},
+      eprint={2601.13365},
+      archivePrefix={arXiv},
+      primaryClass={cs.LG},
+      url={https://arxiv.org/abs/2601.13365}, 
+}
 ```
 
 ## License
@@ -185,9 +191,9 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE.txt) 
 
 ## Support
 
-- **Issues**: [GitHub Issues](https://github.com/kslote1/causationentropy/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/kslote1/causationentropy/discussions)
-- **Email**: kslote1@gmail.com
+- **Issues**: [GitHub Issues](https://github.com/Center-For-Complex-Systems-Science/causationentropy/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/Center-For-Complex-Systems-Science/causationentropy/discussions)
+- **Discord**: [<img src="https://cdn.simpleicons.org/discord/5865F2" alt="Join our Discord" width="32">](https://discord.gg/JG673qbatV)
 
 ## Acknowledgments
 

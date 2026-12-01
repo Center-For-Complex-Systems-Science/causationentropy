@@ -628,7 +628,9 @@ class TestPoissonConditionalMutualInformation:
         # Call directly
         cmi_direct = poisson_conditional_mutual_information(X, Y, Z)
 
-        assert np.isclose(cmi_main, cmi_direct, rtol=1e-15)
+        # The main interface clamps negative estimates to zero. X, Y and Z are
+        # independent here, so the raw estimate can fall on either side of zero.
+        assert np.isclose(cmi_main, max(0.0, cmi_direct), rtol=1e-15)
 
     def test_poisson_cmi_edge_cases(self):
         """Test Poisson CMI edge cases."""
@@ -669,6 +671,24 @@ class TestPoissonConditionalMutualInformation:
 
         # X and Y should have positive MI since they share base_rate
         assert cmi_no_z > 0
+        # Z is independent of both, so conditioning on it keeps the CMI positive
+        assert cmi_with_z > 0
+
+    def test_poisson_cmi_sign_dependent_vs_independent(self):
+        """Raw Poisson CMI is positive for dependence and close to zero otherwise."""
+        rng = np.random.default_rng(0)
+        dependent, independent = [], []
+        for _ in range(20):
+            X = rng.poisson(2.0, (300, 1)).astype(float)
+            Z = rng.poisson(2.0, (300, 1)).astype(float)
+            Y_dep = rng.poisson(1.0 + 0.5 * X + 0.3 * Z).astype(float)
+            Y_ind = rng.poisson(2.0, (300, 1)).astype(float)
+            dependent.append(poisson_conditional_mutual_information(X, Y_dep, Z))
+            independent.append(poisson_conditional_mutual_information(X, Y_ind, Z))
+
+        assert min(dependent) > 0
+        assert np.mean(dependent) > 0.2
+        assert abs(np.mean(independent)) < 0.05
 
 
 class TestKDEConditionalMutualInformation:
@@ -881,3 +901,115 @@ class TestKNNConditionalMutualInformation:
         assert cmi > 0  # Should be positive due to dependence
         assert not np.isnan(cmi)
         assert np.isfinite(cmi)
+
+    def test_knn_cmi_default_chebyshev_gaussian_regression(self):
+        """Test the default Chebyshev metric on a Gaussian CMI problem."""
+        np.random.seed(42)
+        n = 1000
+
+        X = np.random.normal(0, 1, (n, 1))
+        Z = np.random.normal(0, 1, (n, 2))
+
+        # For Y = 0.6 X + 0.8 Z_0 + eps, with eps ~ N(0, 1),
+        # the true I(X;Y|Z) is 0.5 * log(1 + 0.6**2) ~= 0.15374.
+        Y_dependent = 0.6 * X + 0.8 * Z[:, [0]] + np.random.normal(0, 1, (n, 1))
+
+        # Independent control case.
+        Y_independent = np.random.normal(0, 1, (n, 1))
+
+        # Do not pass metric explicitly: this verifies the new default.
+        cmi_dependent = knn_conditional_mutual_information(X, Y_dependent, Z, k=5)
+        cmi_independent = knn_conditional_mutual_information(X, Y_independent, Z, k=5)
+
+        assert np.isclose(cmi_dependent, 0.15374, atol=0.04)
+        assert abs(cmi_independent) < 0.05
+
+
+def _reference_conditioned_gaussian_cmi(X, Y, Z):
+    def _detcorr(A):
+        C = np.corrcoef(A.T)
+        return 0.0 if np.ndim(C) == 0 else np.linalg.slogdet(C)[1]
+
+    sz = _detcorr(Z)
+    sxz = _detcorr(np.hstack((X, Z)))
+    syz = _detcorr(np.hstack((Y, Z)))
+    sxyz = _detcorr(np.hstack((X, Y, Z)))
+    return 0.5 * (sxz + syz - sz - sxyz)
+
+
+class TestGaussianCMIStageAOptimization:
+    """Stage A validation tests comparing one-joint correlation slicing to reference."""
+
+    @pytest.mark.parametrize(
+        "seed,n,kx,ky,kz",
+        [
+            (0, 40, 1, 1, 1),
+            (1, 100, 1, 1, 1),
+            (7, 100, 2, 1, 2),
+            (42, 100, 3, 2, 4),
+            (101, 500, 2, 2, 3),
+        ],
+    )
+    def test_equivalence_to_reference(self, seed, n, kx, ky, kz):
+        np.random.seed(seed)
+        X = np.random.randn(n, kx)
+        Y = np.random.randn(n, ky)
+        Z = np.random.randn(n, kz)
+
+        expected = _reference_conditioned_gaussian_cmi(X, Y, Z)
+        actual = gaussian_conditional_mutual_information(X, Y, Z)
+
+        np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+    def test_single_corrcoef_call(self):
+        from unittest.mock import patch
+
+        np.random.seed(42)
+        X = np.random.randn(50, 2)
+        Y = np.random.randn(50, 1)
+        Z = np.random.randn(50, 3)
+
+        with patch("numpy.corrcoef", wraps=np.corrcoef) as mock_corr:
+            gaussian_conditional_mutual_information(X, Y, Z)
+            assert mock_corr.call_count == 1
+
+    def test_input_immutability(self):
+        np.random.seed(42)
+        X = np.random.randn(50, 2)
+        Y = np.random.randn(50, 1)
+        Z = np.random.randn(50, 2)
+
+        X_orig = X.copy()
+        Y_orig = Y.copy()
+        Z_orig = Z.copy()
+
+        gaussian_conditional_mutual_information(X, Y, Z)
+
+        np.testing.assert_array_equal(X, X_orig)
+        np.testing.assert_array_equal(Y, Y_orig)
+        np.testing.assert_array_equal(Z, Z_orig)
+
+    def test_constant_and_collinear_columns(self):
+        n = 50
+        X = np.ones((n, 1))  # Constant column
+        Y = np.random.randn(n, 1)
+        Z = np.random.randn(n, 1)
+
+        expected = _reference_conditioned_gaussian_cmi(X, Y, Z)
+        actual = gaussian_conditional_mutual_information(X, Y, Z)
+
+        assert np.isnan(expected) and np.isnan(actual)
+
+    def test_float32_and_float64_dtypes(self):
+        np.random.seed(42)
+        for dtype in [np.float32, np.float64]:
+            X = np.random.randn(60, 2).astype(dtype)
+            Y = np.random.randn(60, 1).astype(dtype)
+            Z = np.random.randn(60, 2).astype(dtype)
+
+            expected = _reference_conditioned_gaussian_cmi(X, Y, Z)
+            actual = gaussian_conditional_mutual_information(X, Y, Z)
+
+            np.testing.assert_allclose(
+                actual, expected, rtol=1e-6 if dtype == np.float32 else 1e-12
+            )

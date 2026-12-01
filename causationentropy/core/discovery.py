@@ -5,11 +5,14 @@ version = 1.1.0
 """
 
 import copy
+import warnings
 from typing import Dict, Tuple, Union
 
 import networkx as nx
 import numpy as np
 import pandas as pd
+from scipy.spatial import cKDTree
+from scipy.stats import rankdata
 from sklearn.linear_model import Lasso, LassoCV, LassoLarsIC
 
 from causationentropy.core.information.conditional_mutual_information import (
@@ -24,7 +27,7 @@ def discover_network(
     max_lag: int = 5,
     alpha_forward: float = 0.05,
     alpha_backward: float = 0.05,
-    metric: str = "euclidean",
+    metric: Union[str, None] = None,
     bandwidth="silverman",
     k_means: int = 5,
     n_shuffles: int = 200,
@@ -213,6 +216,7 @@ def discover_network(
     G.add_nodes_from(var_names)
 
     # Step 3: Loop over each variable and infer parents from lagged predictors
+    selected_sets = []
     for i in range(n):
         print(f"Estimating edges for node {i} ({var_names[i]})")
 
@@ -315,7 +319,13 @@ def discover_network(
                     significant=True,
                 )
 
-        if not only_return_significant:
+        selected_sets.append((i, Y, list(S)))
+
+    # Report the remaining candidates only after every target is done, so the
+    # extra shuffle tests below don't change the random stream used by the
+    # forward/backward selection of later targets.
+    if not only_return_significant:
+        for i, Y, S in selected_sets:
             # Report every tested candidate, including insignificant links,
             # so delay-analysis plots can show CMI versus lag. Conditioning
             # matches the significant edges above (selected set, minus the
@@ -985,6 +995,66 @@ def backward(
     return S
 
 
+def _build_z_neighbors(Z, shuffle_neighbors, rng):
+    """Build local donor sets in rank-normalized conditioning space."""
+    Z = np.asarray(Z, dtype=float)
+    if Z.ndim == 1:
+        Z = Z.reshape(-1, 1)
+    n_samples = Z.shape[0]
+    if n_samples == 0:
+        raise ValueError("Z must contain at least one sample.")
+    if shuffle_neighbors < 1:
+        raise ValueError("shuffle_neighbors must be at least 1.")
+    if not np.isfinite(Z).all():
+        raise ValueError("Z must contain only finite values.")
+    k = min(int(shuffle_neighbors), n_samples)
+    Z_search = rankdata(Z, axis=0, method="average") / n_samples
+    Z_search += 1e-10 * rng.standard_normal(Z_search.shape)
+    tree = cKDTree(Z_search)
+    neighbors = tree.query(Z_search, k=k, p=np.inf, eps=0.0)[1]
+    neighbors = np.asarray(neighbors, dtype=np.int64)
+    if neighbors.ndim == 1:
+        neighbors = neighbors.reshape(-1, 1)
+    return neighbors
+
+
+def _restricted_permutation(neighbors, rng):
+    """Choose local donor indices while minimizing duplicate reuse."""
+    n_samples = neighbors.shape[0]
+    shuffled_neighbors = neighbors.copy()
+    for row in shuffled_neighbors:
+        rng.shuffle(row)
+    order = rng.permutation(n_samples)
+    permutation = np.empty(n_samples, dtype=np.int64)
+    used = set()
+    for sample_index in order:
+        candidates = shuffled_neighbors[sample_index]
+        chosen = None
+        for candidate in candidates:
+            candidate = int(candidate)
+            if candidate not in used:
+                chosen = candidate
+                break
+        if chosen is None:
+            chosen = int(candidates[-1])
+        permutation[sample_index] = chosen
+        used.add(chosen)
+    return permutation
+
+
+def _indeterminate_shuffle_result(observed_cmi, n_completed=0, exceedances=0):
+    """Report undefined significance without asserting a spurious discovery."""
+    return {
+        "Threshold": float("nan"),
+        "Value": observed_cmi,
+        "Pass": False,
+        "P_value": float("nan"),
+        "N_Completed": n_completed,
+        "Early_Stopped": False,
+        "N_Exceeded": exceedances,
+    }
+
+
 def shuffle_test(
     X,
     Y,
@@ -997,89 +1067,138 @@ def shuffle_test(
     metric="euclidean",
     k_means=5,
     bandwidth="silverman",
+    early_stop=False,
+    shuffle_neighbors=5,
 ):
-    r"""
-    Permutation test for conditional mutual information significance.
+    r"""Test conditional mutual information with permutation surrogates.
 
-    This function performs a permutation test to assess the statistical significance of
-    the conditional mutual information I(X;Y|Z). The test generates a null distribution
-    by computing conditional mutual information on permuted versions of the predictor X,
-    while keeping Y and Z unchanged.
+    When the conditioning set Z is non-empty, surrogate predictors are generated
+    by reassigning rows of X among nearest neighbors in rank-normalized Z-space.
+    Small random jitter breaks distance ties in the neighbor search. This
+    approximately preserves the X-Z dependence structure under the conditional
+    independence null. When Z is absent, the function falls back to an ordinary
+    global row permutation.
 
-    The null hypothesis is that X and Y are conditionally independent given Z:
-
-    .. math::
-
-        H_0: I(X; Y | Z) = 0
-
-    The test statistic follows the distribution:
+    For a completed test, the Monte Carlo p-value uses the finite-sample add-one
+    correction
 
     .. math::
 
-        \text{CMI}_{\text{null}} \sim \text{Distribution under } H_0
-
-    Statistical significance is assessed by comparing the observed conditional mutual
-    information to the (1-α) percentile of the null distribution.
+        p = \frac{1 + \#\{T_{null} \ge T_{obs}\}}{n_{shuffles} + 1}.
 
     Parameters
     ----------
     X : array-like of shape (T, k_x)
-        Predictor variable(s) under test. Must be 2-D even when k_x=1.
+        Predictor variable(s) under test.
     Y : array-like of shape (T, 1)
-        Target variable column.
+        Target variable.
     Z : array-like of shape (T, k_z) or None
-        Current conditioning set. If None, tests marginal mutual information.
+        Conditioning set. Local restricted shuffling is used when Z is non-empty.
     observed_cmi : float
-        Conditional mutual information value computed on original (unshuffled) data.
+        CMI value computed on the unshuffled data.
     alpha : float, default=0.05
-        Significance level for the test. Lower values require stronger evidence.
+        Significance level.
     n_shuffles : int, default=500
-        Number of random permutations to generate for the null distribution.
+        Number of surrogate draws. A warning is issued if the minimum
+        attainable corrected p-value exceeds alpha.
     rng : int, numpy.random.Generator, or None
-        Random number generator or seed for reproducible results.
+        Random seed or generator.
     information : str, default='gaussian'
-        Information measure estimator type used for conditional mutual information.
+        Information estimator used to recompute surrogate CMI values.
+    metric : str, default='euclidean'
+        Metric forwarded to the information estimator.
+    k_means : int, default=5
+        Neighbor parameter forwarded to kNN-based estimators.
+    bandwidth : str or float, default='silverman'
+        Bandwidth forwarded to KDE-based estimators.
+    early_stop : bool, default=False
+        Opt-in futility stopping. Drawing stops once the smallest possible
+        full-budget corrected p-value is already greater than alpha, so the
+        candidate cannot pass even if every remaining shuffle is below the
+        observed statistic.
+    shuffle_neighbors : int, default=5
+        Number of nearest neighbors in Z-space available as local X donors.
 
     Returns
     -------
-    result : dict
-        Dictionary containing test results:
+    dict
+        Dictionary containing:
 
-        - 'Threshold': float, the (1-α) percentile of the null distribution
-        - 'Value': float, the observed conditional mutual information value
-        - 'Pass': bool, True if observed_cmi >= threshold (statistically significant)
-        - 'P_value': float, empirical p-value (proportion of null values >= observed)
+        - 'Threshold': the (1-alpha) percentile of the completed null values
+        - 'Value': the observed conditional mutual information
+        - 'Pass': whether the corrected permutation p-value passes alpha
+        - 'P_value': corrected p-value over the completed shuffles
+        - 'N_Completed': number of shuffles actually drawn
+        - 'Early_Stopped': whether drawing stopped before the full budget
+        - 'N_Exceeded': completed null values greater than or equal to observed
 
     Notes
     -----
-    The permutation test is based on the assumption that under the null hypothesis,
-    the predictor X is exchangeable with respect to the target Y when conditioned on Z.
-    This provides a non-parametric approach to significance testing that does not
-    require distributional assumptions.
+    For a full-budget run, ``Pass`` is defined by the corrected Monte Carlo
+    p-value rather than the percentile threshold. This keeps the reported
+    p-value and the significance decision consistent, including tied null
+    statistics.
 
-    For computational efficiency, consider reducing n_shuffles for preliminary analyses,
-    though this may reduce the precision of p-value estimates.
+    When ``early_stop`` truncates the run, ``Threshold`` and ``P_value`` are
+    based only on the completed shuffles and are therefore partial statistics.
+    The stopping decision uses the full-budget lower bound
 
-    Examples
-    --------
-    >>> import numpy as np
-    >>> from causationentropy.core.discovery import shuffle_test
-    >>>
-    >>> # Generate sample data
-    >>> X = np.random.randn(100, 1)
-    >>> Y = np.random.randn(100, 1)
-    >>> Z = np.random.randn(100, 2)
-    >>> observed = 0.15
-    >>>
-    >>> # Perform permutation test
-    >>> result = shuffle_test(X, Y, Z, observed, alpha=0.05, n_shuffles=1000)
-    >>> print(f"Significant: {result['Pass']}, p-value ≈ {1 - result['Value']/result['Threshold']:.3f}")
+    ``(1 + N_Exceeded) / (n_shuffles + 1)``.
+
+    Once this bound exceeds ``alpha``, the final corrected p-value cannot pass,
+    regardless of the remaining shuffles.
+
+    Early stopping consumes fewer random draws than a full run, so subsequent
+    tests sharing the same generator observe a shifted random stream. Repeated
+    runs with the same seed remain reproducible.
+
+    Non-finite observed or surrogate CMI values make the significance test
+    indeterminate. In that case, ``Pass`` is False, ``P_value`` and ``Threshold``
+    are NaN, and ``N_Completed`` counts the surrogate draws attempted.
+
+    References
+    ----------
+    Runge, J. (2018). Conditional independence testing based on a nearest-neighbor
+    estimator of conditional mutual information. AISTATS/PMLR 84.
+
+    Phipson, B. and Smyth, G. K. (2010). Permutation P-values should never be zero.
+    Statistical Applications in Genetics and Molecular Biology, 9(1).
     """
+    if n_shuffles < 1:
+        raise ValueError("n_shuffles must be at least 1.")
+    if shuffle_neighbors < 1:
+        raise ValueError("shuffle_neighbors must be at least 1.")
+    minimum_p_value = 1 / (n_shuffles + 1)
+    if minimum_p_value > alpha:
+        warnings.warn(
+            f"n_shuffles={n_shuffles} is too small for alpha={alpha}: "
+            "the minimum attainable p-value exceeds alpha. No candidate "
+            "can pass this test; increase n_shuffles.",
+            UserWarning,
+            stacklevel=2,
+        )
+    if not np.isfinite(observed_cmi):
+        return _indeterminate_shuffle_result(observed_cmi)
+
     rng = np.random.default_rng(rng)
     null_cmi = np.empty(n_shuffles)
+    neighbors = None
+
+    if Z is not None:
+        Z_array = np.asarray(Z)
+        if Z_array.size > 0 and shuffle_neighbors < len(X):
+            neighbors = _build_z_neighbors(Z_array, shuffle_neighbors, rng)
+
+    exceedances = 0
+    n_completed = n_shuffles
 
     for i in range(n_shuffles):
-        X_perm = X[rng.permutation(len(X)), :]  # shuffle rows
+        if neighbors is None:
+            permutation = rng.permutation(len(X))
+        else:
+            permutation = _restricted_permutation(neighbors, rng)
+
+        X_perm = X[permutation, :]
         null_cmi[i] = conditional_mutual_information(
             X_perm,
             Y,
@@ -1089,15 +1208,35 @@ def shuffle_test(
             k=k_means,
             bandwidth=bandwidth,
         )
+        if not np.isfinite(null_cmi[i]):
+            return _indeterminate_shuffle_result(observed_cmi, i + 1, exceedances)
 
+        if null_cmi[i] >= observed_cmi:
+            exceedances += 1
+
+        if early_stop:
+            full_budget_p_lower_bound = (1 + exceedances) / (n_shuffles + 1)
+            if full_budget_p_lower_bound > alpha:
+                n_completed = i + 1
+                break
+
+    null_cmi = null_cmi[:n_completed]
     threshold = np.percentile(null_cmi, 100 * (1 - alpha))
-    # Calculate p-value: proportion of null values >= observed value
-    p_value = np.mean(null_cmi >= observed_cmi)
+    p_value = (1 + exceedances) / (n_completed + 1)
+
+    if n_completed < n_shuffles:
+        passed = False
+    else:
+        passed = p_value <= alpha
+
     return {
-        "Threshold": threshold,
+        "Threshold": float(threshold),
         "Value": observed_cmi,
-        "Pass": observed_cmi >= threshold,
-        "P_value": p_value,
+        "Pass": bool(passed),
+        "P_value": float(p_value),
+        "N_Completed": n_completed,
+        "Early_Stopped": n_completed < n_shuffles,
+        "N_Exceeded": exceedances,
     }
 
 

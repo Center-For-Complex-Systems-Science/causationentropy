@@ -9,6 +9,7 @@ from causationentropy.core.information.entropy import (
     poisson_joint_entropy,
 )
 from causationentropy.core.information.mutual_information import (
+    _add_tie_breaking_noise,
     gaussian_mutual_information,
     geometric_knn_mutual_information,
     kde_mutual_information,
@@ -67,15 +68,32 @@ def gaussian_conditional_mutual_information(X, Y, Z=None):
     if Z is None:
         return gaussian_mutual_information(X, Y)
 
-    def _detcorr(A):
-        C = np.corrcoef(A.T)
-        # For 1D input, corrcoef returns scalar 1.0, and log(1.0) = 0.0
-        return 0.0 if np.ndim(C) == 0 else np.linalg.slogdet(C)[1]
+    if np.ndim(X) == 1 and np.ndim(Y) == 1 and np.ndim(Z) == 1:
+        return 0.0
 
-    SZ = _detcorr(Z)
-    SXZ = _detcorr(np.hstack((X, Z)))
-    SYZ = _detcorr(np.hstack((Y, Z)))
-    SXYZ = _detcorr(np.hstack((X, Y, Z)))
+    XYZ = np.hstack((X, Y, Z))
+    corr_xyz = np.corrcoef(XYZ.T)
+
+    kx = X.shape[1] if X.ndim > 1 else 1
+    ky = Y.shape[1] if Y.ndim > 1 else 1
+    kz = Z.shape[1] if Z.ndim > 1 else 1
+
+    idx_x = np.arange(0, kx)
+    idx_y = np.arange(kx, kx + ky)
+    idx_z = np.arange(kx + ky, kx + ky + kz)
+
+    idx_xz = np.concatenate((idx_x, idx_z))
+    idx_yz = np.concatenate((idx_y, idx_z))
+    idx_xyz = np.arange(0, kx + ky + kz)
+
+    def _detcorr(indices):
+        sub = corr_xyz[np.ix_(indices, indices)]
+        return np.linalg.slogdet(sub)[1]
+
+    SZ = _detcorr(idx_z)
+    SXZ = _detcorr(idx_xz)
+    SYZ = _detcorr(idx_yz)
+    SXYZ = _detcorr(idx_xyz)
 
     cmi = 0.5 * (SXZ + SYZ - SZ - SXYZ)
     return cmi
@@ -139,24 +157,24 @@ def kde_conditional_mutual_information(
     return I
 
 
-def knn_conditional_mutual_information(X, Y, Z, metric="minkowski", k=1):
-    """
+def knn_conditional_mutual_information(X, Y, Z, metric=None, k=1):
+    r"""
     Estimate conditional mutual information using k-nearest neighbor method.
 
-    This function implements conditional mutual information estimation using
-    the relationship:
+    This function implements the k-nearest-neighbour estimator of Frenzel and
+    Pompe (2007) and Vejmelka and Paluš (2008), the conditional extension of
+    the KSG estimator:
 
     .. math::
 
-        I(X; Y | Z) = I(X, Y) - I(X, Y; Z)
+        I(X; Y | Z) = \psi(k) - \langle \psi(n_{xz} + 1) + \psi(n_{yz} + 1)
+        - \psi(n_z + 1) \rangle
 
-    where both mutual information terms are estimated using the KSG k-NN estimator.
-
-    The approach leverages the fact that:
-
-    .. math::
-
-        I(X; Y | Z) = I(X; Y) - I(X; Y | Z)
+    where :math:`\epsilon_i` is the distance from sample :math:`i` to its k-th
+    neighbour in the joint :math:`(X, Y, Z)` space, and :math:`n_{xz}`,
+    :math:`n_{yz}` and :math:`n_z` count the samples strictly within
+    :math:`\epsilon_i` in the :math:`(X, Z)`, :math:`(Y, Z)` and :math:`Z`
+    subspaces. If ``Z`` is None, the KSG mutual information estimator is used.
 
     Parameters
     ----------
@@ -166,8 +184,10 @@ def knn_conditional_mutual_information(X, Y, Z, metric="minkowski", k=1):
         Second variable.
     Z : array-like of shape (n_samples, n_features_z) or None
         Conditioning variable. If None, computes marginal mutual information.
-    metric : str, default='minkowski'
-        Distance metric for k-NN calculations.
+    metric : str or None, default=None
+        Distance metric for k-NN calculations. If None, uses Chebyshev
+        distance (the maximum norm assumed by the estimator) for both the
+        conditional case and the marginal-MI case (Z=None).
     k : int, default=1
         Number of nearest neighbors.
 
@@ -178,34 +198,45 @@ def knn_conditional_mutual_information(X, Y, Z, metric="minkowski", k=1):
 
     Notes
     -----
-    This implementation uses the decomposition approach rather than direct
-    conditional MI estimation. The accuracy depends on:
+    The joint-space distance and all marginal neighbour counts use the same
+    metric. Tiny noise (relative amplitude 1e-10, fixed seed) is added to X, Y
+    and Z before the neighbour search so that repeated values, such as count
+    data or bootstrap resamples, do not produce infinite or NaN estimates.
+    The accuracy depends on:
 
-    - Quality of marginal MI estimates
     - Dimensionality of the joint space
     - Sample size relative to effective dimensionality
+    - The choice of k
 
     References
     ----------
     .. [1] Kraskov, A., Stögbauer, H., Grassberger, P. Estimating mutual information.
            Physical Review E 69, 066138 (2004).
+    .. [2] Frenzel, S., Pompe, B. Partial mutual information for coupling analysis
+           of multivariate time series. Physical Review Letters 99, 204101 (2007).
+    .. [3] Vejmelka, M., Paluš, M. Inferring the directionality of coupling with
+           conditional mutual information. Physical Review E 77, 026214 (2008).
     """
+    effective_metric = "chebyshev" if metric is None else metric
     if Z is None:
-        return knn_mutual_information(X, Y, metric=metric, k=k)
+        return knn_mutual_information(X, Y, metric=effective_metric, k=k)
     else:
+        X, Y, Z = _add_tie_breaking_noise([X, Y, Z])
         JS = np.column_stack((X, Y, Z))
-        # Find the K-th smallest distance in the joint space
-        if metric == "minkowski":
-            D = np.sort(cdist(JS, JS, metric=metric, p=k + 1), axis=1)[:, k]
-        else:
-            D = np.sort(cdist(JS, JS, metric=metric), axis=1)[:, k]
+        # Find the K-th smallest distance in the joint space using the
+        # same metric that is used for all marginal neighbor counts.
+        D = np.sort(cdist(JS, JS, metric=effective_metric), axis=1)[:, k]
         epsilon = D
         # Count neighbors within epsilon in marginal spaces
-        Dxz = cdist(np.column_stack((X, Z)), np.column_stack((X, Z)), metric=metric)
+        Dxz = cdist(
+            np.column_stack((X, Z)), np.column_stack((X, Z)), metric=effective_metric
+        )
         nxz = np.sum(Dxz < epsilon[:, None], axis=1) - 1
-        Dyz = cdist(np.column_stack((Y, Z)), np.column_stack((Y, Z)), metric=metric)
+        Dyz = cdist(
+            np.column_stack((Y, Z)), np.column_stack((Y, Z)), metric=effective_metric
+        )
         nyz = np.sum(Dyz < epsilon[:, None], axis=1) - 1
-        Dz = cdist(Z, Z, metric=metric)
+        Dz = cdist(Z, Z, metric=effective_metric)
         nz = np.sum(Dz < epsilon[:, None], axis=1) - 1
 
         # VP Estimation formula
@@ -236,7 +267,7 @@ def geometric_knn_conditional_mutual_information(X, Y, Z, metric="euclidean", k=
         Second variable.
     Z : array-like of shape (n_samples, n_features_z) or None
         Conditioning variable. If None, computes marginal mutual information.
-    metric : str, default='euclidean'
+    metric : str or None, default=None
         Distance metric for neighbor calculations.
     k : int, default=1
         Number of nearest neighbors.
@@ -362,7 +393,13 @@ def poisson_conditional_mutual_information(X, Y, Z):
         HXZ = poisson_joint_entropy(S_est2)
         H_YZ = HYZ - HZ
         H_XYZ = HXYZ - HXZ
-        cmi = H_YZ - H_XYZ  # I(X;Y|Z) = H(Y|Z) - H(Y|X,Z)
+        # H_YZ and H_XYZ are differences of poisson_joint_entropy terms built
+        # from the adjusted matrix SS, not plain conditional entropies, so the
+        # identity I(X;Y|Z) = H(Y|Z) - H(Y|X,Z) does not apply term by term.
+        # This order matches the original implementation (Compute_CMI_Poisson
+        # in jefish003/NetworkInference) and gives positive values for
+        # dependent data.
+        cmi = H_XYZ - H_YZ
         return cmi
 
 
@@ -371,7 +408,7 @@ def conditional_mutual_information(
     Y,
     Z=None,
     method="gaussian",
-    metric="euclidean",
+    metric=None,
     k=6,
     bandwidth="silverman",
     kernel="gaussian",
@@ -413,7 +450,7 @@ def conditional_mutual_information(
         - 'geometric_knn': Geometric k-NN with manifold corrections
         - 'poisson': For discrete count data with Poisson assumptions
 
-    metric : str, default='euclidean'
+    metric : str or None, default=None
         Distance metric for k-NN based methods.
     k : int, default=1
         Number of nearest neighbors for k-NN methods.
@@ -482,7 +519,10 @@ def conditional_mutual_information(
         cmi = knn_conditional_mutual_information(X, Y, Z, metric=metric, k=k)
 
     elif method == "geometric_knn":
-        cmi = geometric_knn_conditional_mutual_information(X, Y, Z, metric=metric, k=k)
+        effective_metric = "euclidean" if metric is None else metric
+        cmi = geometric_knn_conditional_mutual_information(
+            X, Y, Z, metric=effective_metric, k=k
+        )
 
     elif method == "poisson":
         cmi = poisson_conditional_mutual_information(X, Y, Z)

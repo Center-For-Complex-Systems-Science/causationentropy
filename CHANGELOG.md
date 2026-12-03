@@ -1,7 +1,7 @@
 ## [Unreleased]
 ### Documentation
-- Document that data must be deseasonalized and made stationary before
-  ``discover_network``, and that symbolization is preprocessing (#58).
+- Document stationarity assessment, data preparation, and current limitations
+  for symbolic analysis before ``discover_network`` (#58).
 
 ### CI
 - Run the Python 3.9 job on ``ubuntu-22.04``; ``ubuntu-latest`` (26.04) no

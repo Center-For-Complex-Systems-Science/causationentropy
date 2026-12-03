@@ -15,10 +15,10 @@ spurious links, so remove them before running discovery:
    per-season mean or the seasonal term from an STL decomposition.
 2. **Detrend.** Remove a deterministic trend, by fitting and subtracting a
    trend or by differencing.
-3. **Check stationarity.** Confirm the result with a test such as the
-   augmented Dickey-Fuller (ADF, null hypothesis: a unit root) or KPSS
-   (null hypothesis: stationary). Difference the series if a unit root
-   remains.
+3. **Assess stationarity.** Use diagnostics such as the augmented
+   Dickey-Fuller (ADF, null hypothesis: a unit root) and KPSS (null
+   hypothesis: stationarity). Interpret their results alongside plots and
+   knowledge of the data; no single test establishes stationarity.
 
 .. code-block:: python
 
@@ -41,22 +41,27 @@ spurious links, so remove them before running discovery:
    )
    prepared = deseasonalized - trend
 
-   # 3. Check stationarity before discovery, e.g. with statsmodels:
+   # 3. Assess each variable, e.g. with statsmodels (an optional dependency):
    # from statsmodels.tsa.stattools import adfuller
-   # p_value = adfuller(prepared.iloc[:, 0])[1]   # p < 0.05 suggests stationarity
+   # p_value = adfuller(prepared.iloc[:, 0])[1]
+   # p < 0.05 provides evidence against a unit root, not proof of stationarity.
 
-If differencing is needed, call ``discover_network`` on the differenced
-series and remember that a discovered lag is a lag in the differenced data,
-not in the original levels. Apply the same transformation to every variable
-so that relationships between variables remain comparable.
+Different variables may need different transformations, or none. The example
+above applies the same steps to all columns for illustration, not as a
+requirement. If differencing is needed for a variable, discovered relationships
+involve its differenced values rather than its original levels. Keep all
+variables aligned on the same timestamps after preprocessing; for example,
+discard rows made incomplete by differencing.
 
 Symbolized Data
 ^^^^^^^^^^^^^^^
 
 Some analyses use symbolic dynamics, where each observation is mapped to a
-symbol before estimating entropy. **Symbolization is preprocessing: it must
-be done before calling ``discover_network``.** The estimators treat the
-values they receive as the data itself and do not symbolize internally.
+symbol before estimating entropy. The currently supported ``discover_network``
+estimators do not implement symbolic entropy estimation: mapping observations
+to integers does not turn a continuous or count estimator into a symbolic
+estimator. A symbolic estimator is proposed in PR #60, but is not yet part
+of the released API.
 
 .. code-block:: python
 
@@ -72,21 +77,16 @@ values they receive as the data itself and do not symbolize internally.
        )
    )
 
-   # Pass the symbolized values to an estimator that expects symbols, e.g.
-   # network = discover_network(
-   #     symbolic.to_numpy(),
-   #     information="symbolic",
-   #     max_lag=2,
-   #     random_state=42,
-   # )
+Choose each variable's partition once and keep it fixed across time and lags;
+different variables may use different bin edges. The example computes a
+separate quantile partition for each column. Tied values can reduce the number
+of distinct bins.
 
-The estimators documented in this tutorial (``gaussian``, ``knn``, ``kde``,
-``geometric_knn``, ``poisson``) treat their input as continuous or count
-data, not as symbols. Check which estimators your version provides and
-symbolize first when using a symbolic one.
-
-Choose the partition once and apply the same one to every variable and lag;
-recomputing bin edges per lag makes symbols inconsistent across time.
+If a future version provides a symbolic estimator, check its documentation:
+an estimator that symbolizes internally may accept the original continuous
+data, whereas an estimator expecting precomputed symbols requires preprocessing.
+Avoid applying both approaches unintentionally, and verify how the estimator
+handles fixed partitions and pre-symbolized input.
 
 Loading Data and Discovering a Network
 --------------------------------------

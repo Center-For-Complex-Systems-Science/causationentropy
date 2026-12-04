@@ -143,6 +143,19 @@ def discover_network(
 
     Notes
     -----
+    The input is assumed to be a **stationary** time series. Remove trend and
+    seasonality before calling this function; a unit-root or strongly seasonal
+    process can produce spurious links. Check the prepared series with a
+    diagnostics such as ADF or KPSS alongside other evidence. No single test
+    proves stationarity. Variables may require different transformations;
+    keep their timestamps aligned after preprocessing.
+
+    The currently supported estimators do not implement symbolic entropy
+    estimation. For symbolic analysis with a compatible estimator, keep each
+    variable's partition fixed across time and lags; partitions may differ
+    between variables. Check the estimator's documentation to determine
+    whether it symbolizes internally or expects precomputed symbols.
+
     The algorithm's computational complexity is approximately :math:`O(T \cdot n^2 \cdot \tau_{max} \cdot N_{shuffle})`,
     where :math:`T` is the time series length, :math:`n` is the number of variables,
     :math:`\tau_{max}` is the maximum lag, and :math:`N_{shuffle}` is the number of permutations.

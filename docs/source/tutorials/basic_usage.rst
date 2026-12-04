@@ -4,6 +4,90 @@ Basic Usage
 This tutorial demonstrates common workflows for causal network discovery
 with the Causation Entropy library.
 
+Preparing Your Data
+-------------------
+
+``discover_network`` assumes the input is a **stationary** multivariate
+time series. Trend and seasonality violate that assumption and can produce
+spurious links, so remove them before running discovery:
+
+1. **Deseasonalize.** Subtract the seasonal component, for example the
+   per-season mean or the seasonal term from an STL decomposition.
+2. **Detrend.** Remove a deterministic trend, by fitting and subtracting a
+   trend or by differencing.
+3. **Assess stationarity.** Use diagnostics such as the augmented
+   Dickey-Fuller (ADF, null hypothesis: a unit root) and KPSS (null
+   hypothesis: stationarity). Interpret their results alongside plots and
+   knowledge of the data; no single test establishes stationarity.
+
+.. code-block:: python
+
+   import numpy as np
+   import pandas as pd
+
+   data = pd.read_csv("data.csv", index_col=0, parse_dates=True)
+
+   # 1. Remove a repeating seasonal component (e.g. 24 hourly observations).
+   period = 24
+   seasonal_mean = data.groupby(
+       np.arange(len(data)) % period
+   ).transform("mean")
+   deseasonalized = data - seasonal_mean
+
+   # 2. Remove a linear trend.
+   t = np.arange(len(deseasonalized))
+   trend = deseasonalized.apply(
+       lambda col: np.polyval(np.polyfit(t, col, 1), t)
+   )
+   prepared = deseasonalized - trend
+
+   # 3. Assess each variable, e.g. with statsmodels (an optional dependency):
+   # from statsmodels.tsa.stattools import adfuller
+   # p_value = adfuller(prepared.iloc[:, 0])[1]
+   # p < 0.05 provides evidence against a unit root, not proof of stationarity.
+
+Different variables may need different transformations, or none. The example
+above applies the same steps to all columns for illustration, not as a
+requirement. If differencing is needed for a variable, discovered relationships
+involve its differenced values rather than its original levels. Keep all
+variables aligned on the same timestamps after preprocessing; for example,
+discard rows made incomplete by differencing.
+
+Symbolized Data
+^^^^^^^^^^^^^^^
+
+Some analyses use symbolic dynamics, where each observation is mapped to a
+symbol before estimating entropy. The currently supported ``discover_network``
+estimators do not implement symbolic entropy estimation: mapping observations
+to integers does not turn a continuous or count estimator into a symbolic
+estimator. A symbolic estimator is proposed in PR #60, but is not yet part
+of the released API.
+
+.. code-block:: python
+
+   import pandas as pd
+
+   data = pd.read_csv("data.csv")
+
+   # Map each variable to n_symbols quantile-based symbols (0 .. n_symbols-1).
+   n_symbols = 2
+   symbolic = data.apply(
+       lambda col: pd.qcut(
+           col, n_symbols, labels=False, duplicates="drop"
+       )
+   )
+
+Choose each variable's partition once and keep it fixed across time and lags;
+different variables may use different bin edges. The example computes a
+separate quantile partition for each column. Tied values can reduce the number
+of distinct bins.
+
+If a future version provides a symbolic estimator, check its documentation:
+an estimator that symbolizes internally may accept the original continuous
+data, whereas an estimator expecting precomputed symbols requires preprocessing.
+Avoid applying both approaches unintentionally, and verify how the estimator
+handles fixed partitions and pre-symbolized input.
+
 Loading Data and Discovering a Network
 --------------------------------------
 

@@ -1,30 +1,4 @@
 ## [Unreleased]
-### Documentation
-- Document stationarity assessment, data preparation, and current limitations
-  for symbolic analysis before ``discover_network`` (#58).
-
-### CI
-- Run the Python 3.9 job on ``ubuntu-22.04``; ``ubuntu-latest`` (26.04) no
-  longer has a 3.9 build in ``actions/setup-python``.
-
-## [0.1.0] - 2025-09-15
-### Added
-- All math code parsed to new API
-
-## [1.0.0] - 2025-10-01
-### Added
-- Full test coverage.
-- Full API design
-
-## [1.1.0] - 2025-11-12
-### Added
-- Added support for converting causal networks to pandas DataFrames.
-- Added utility for importing and processing Tigramite network structures.
-- Added companion matrix calculation for better FPR/TPR calculations.
-- Added plot_causal_network function that implements some automated graph layout algorithms to plot causal networks.
-- Enforce non-negative conditional mututal information and non-negative mutual information.
-
-## [Unreleased]
 ### Added
 - `random_state` parameter for `discover_network` to seed the permutation tests (#26).
 - `only_return_significant` parameter for `discover_network`; with `False`, tested but non-significant links are returned as well and `network_to_dataframe` adds a `Significant` column (#36).
@@ -43,9 +17,11 @@
 - `causationentropy` no longer imports its `tests` package (#34).
 
 ### Performance
+- Gaussian shuffle tests now cache invariant correlation blocks across surrogate evaluations. The implementation supports repeated donor indices in conditional permutations and falls back to the existing Gaussian CMI calculation when necessary (#66).
 - Conditioned Gaussian CMI now computes one joint correlation matrix and extracts the required submatrices (#43).
 
 ### Fixed
+- Conditional CMI significance tests now use local donor reassignment within neighborhoods of the conditioning variables, while unconditional tests retain global permutations. Monte Carlo p-values use the add-one correction, and non-finite statistics no longer produce false significance (#33).
 - kNN MI and CMI estimators use deterministic tie-breaking noise to handle repeated observations. Marginal kNN MI also defaults to Chebyshev distance (#53).
 - Returning non-significant links no longer changes the significant edges through additional random number consumption (#54).
 - Poisson entropy no longer truncates mixed-rate inputs prematurely and handles zero probabilities without producing NaN from 0 * log(0) (#68).
@@ -56,8 +32,26 @@
 - Compatibility with current NumPy and Matplotlib releases (#25).
 
 ### Documentation
+- Document stationarity assessment, data preparation, and current limitations for symbolic analysis before `discover_network` (#58, #63).
 - Corrected the sequential-testing description to match standard and alternative oCSE behavior (#67).
 
 ### CI
 - Run the Python 3.9 job on `ubuntu-22.04`; `ubuntu-latest` (Ubuntu 26.04)
   no longer has a Python 3.9 build available through `actions/setup-python`.
+
+## [0.1.0] - 2025-09-15
+### Added
+- All math code parsed to new API
+
+## [1.0.0] - 2025-10-01
+### Added
+- Full test coverage.
+- Full API design
+
+## [1.1.0] - 2025-11-12
+### Added
+- Added support for converting causal networks to pandas DataFrames.
+- Added utility for importing and processing Tigramite network structures.
+- Added companion matrix calculation for better FPR/TPR calculations.
+- Added plot_causal_network function that implements some automated graph layout algorithms to plot causal networks.
+- Enforce non-negative conditional mututal information and non-negative mutual information.

@@ -18,6 +18,9 @@ from sklearn.linear_model import Lasso, LassoLarsIC
 from causationentropy.core.information.conditional_mutual_information import (
     conditional_mutual_information,
 )
+from causationentropy.core.information.gaussian_shuffle_cache import (
+    GaussianShuffleCache,
+)
 
 
 def discover_network(
@@ -1109,6 +1112,10 @@ def shuffle_test(
         if Z_array.size > 0 and shuffle_neighbors < len(X):
             neighbors = _build_z_neighbors(Z_array, shuffle_neighbors, rng)
 
+    gaussian_cache = (
+        GaussianShuffleCache.build(X, Y, Z) if information == "gaussian" else None
+    )
+
     exceedances = 0
     n_completed = n_shuffles
 
@@ -1118,16 +1125,23 @@ def shuffle_test(
         else:
             permutation = _restricted_permutation(neighbors, rng)
 
-        X_perm = X[permutation, :]
-        null_cmi[i] = conditional_mutual_information(
-            X_perm,
-            Y,
-            Z,
-            method=information,
-            metric=metric,
-            k=k_means,
-            bandwidth=bandwidth,
-        )
+        if gaussian_cache is None:
+            X_perm = X[permutation, :]
+            null_cmi[i] = conditional_mutual_information(
+                X_perm,
+                Y,
+                Z,
+                method=information,
+                metric=metric,
+                k=k_means,
+                bandwidth=bandwidth,
+            )
+        else:
+            null_cmi[i] = gaussian_cache.evaluate(
+                permutation,
+                is_permutation=neighbors is None,
+                observed_cmi=observed_cmi,
+            )
         if not np.isfinite(null_cmi[i]):
             return _indeterminate_shuffle_result(observed_cmi, i + 1, exceedances)
 

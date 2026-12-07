@@ -5,6 +5,14 @@ vs Tigramite PCMCI + ParCorr on identical synthetic data.
 
 ## Quick start
 
+From the repository root, install the development dependencies to include Tigramite:
+
+```bash
+pip install -e ".[dev]"
+```
+
+If Tigramite is unavailable, the benchmark reports a warning and continues with CausationEntropy only.
+
 ```bash
 python -m benchmarks.run --profile quick --output benchmark-results
 python -m benchmarks.run --profile full --output benchmark-results

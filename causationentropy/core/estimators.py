@@ -1,5 +1,6 @@
 """Equation discovery with entropic regression (AlMomani, Sun and Bollt, 2020)."""
 
+import warnings
 from itertools import combinations_with_replacement
 
 import numpy as np
@@ -149,6 +150,18 @@ def _least_squares(Phi, f, S, intercept):
     return coef, b0, A @ sol
 
 
+def _warn_if_alpha_unreachable(alpha, n_shuffles, selection_aware, stacklevel):
+    # The smallest corrected p-value is 1 / (n_shuffles + 1).
+    if selection_aware and 1 / (n_shuffles + 1) > alpha:
+        warnings.warn(
+            f"n_shuffles={n_shuffles} is too small for alpha={alpha}: the "
+            "minimum attainable p-value exceeds alpha, so the selection-aware "
+            "forward test can never accept a term; increase n_shuffles.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+
+
 def entropic_regression(
     f,
     Phi,
@@ -160,7 +173,7 @@ def entropic_regression(
     bandwidth="silverman",
     fit_intercept=False,
     rng=None,
-    selection_aware=False,
+    selection_aware=True,
 ):
     r"""
     Select a sparse set of basis functions for ``f`` with entropic regression.
@@ -202,7 +215,7 @@ def entropic_regression(
         Significance level of the shuffle tests. The paper's confidence
         parameter corresponds to ``1 - alpha``.
     n_shuffles : int, default=100
-        Number of permutations per shuffle test.
+        Number of permutations per shuffle test (at least 1).
     information : str, default='knn'
         Conditional mutual information estimator, passed as ``method`` to
         :func:`~causationentropy.core.information.conditional_mutual_information.conditional_mutual_information`.
@@ -220,12 +233,16 @@ def entropic_regression(
         constant is always kept and is not selected by ER (see Notes).
     rng : int, np.random.Generator or None, default=None
         Seed or generator for the shuffle tests.
-    selection_aware : bool, default=False
-        If False, the forward stage uses the shuffle test of the paper. If True,
-        it uses a shuffle test that also repeats the least-squares fits and the
-        choice of the best candidate on every permuted ``f`` (see Notes). This
-        costs about one estimate per remaining candidate per shuffle instead of
-        one per shuffle. The backward stage is the same in both cases.
+    selection_aware : bool, default=True
+        If True, the forward stage uses a shuffle test that also repeats the
+        least-squares fits and the choice of the best candidate on every
+        permuted ``f`` (see Notes). When ``f`` is independent of ``Phi`` and
+        the samples are exchangeable, the chance of selecting any term is then
+        at most ``alpha``. It costs about one estimate per remaining candidate
+        per shuffle instead of one per shuffle. Set it to False for the forward
+        test of the paper (SI.3, Algorithm 2), run with the p-value rule and
+        shuffles of :func:`~causationentropy.core.discovery.shuffle_test` (see
+        Notes). The backward stage is the same in both cases.
 
     Returns
     -------
@@ -238,60 +255,102 @@ def entropic_regression(
 
     Notes
     -----
-    The forward stage uses the dynamic tolerance of the paper (SI.3, Algorithm 2):
-    at each step the best candidate is accepted only if its conditional mutual
-    information exceeds the :math:`(1-\alpha)` percentile of the values obtained
-    after permuting ``f``. The backward stage applies the same test to the
-    weakest term. Like the shuffle test in
-    :func:`~causationentropy.core.discovery.discover_network`, the permutation
-    breaks the dependence of ``f`` on the conditioning output as well, so it is an
-    approximate test.
+    As in the dynamic tolerance of the paper (SI.3, Algorithm 2), each forward
+    step accepts the best candidate only if its conditional mutual information
+    is significant against values obtained after shuffling ``f``. The backward
+    stage applies a shuffle test to the weakest term. All tests accept a term
+    when the corrected permutation p-value :math:`(1 + N_{\geq}) / (B + 1)` is
+    at most ``alpha``, where :math:`N_{\geq}` is the number of the :math:`B`
+    shuffled values that are at least the observed one [PhipsonSmyth2010]_. The
+    paper compares with the :math:`(1-\alpha)` percentile of the shuffled values
+    instead. Even when the shuffled values follow the exact null distribution,
+    that rule passes slightly more often than ``alpha`` with few shuffles (about
+    6.7% for ``alpha=0.05`` and 50 shuffles), while the corrected p-value passes
+    at most ``alpha`` of the time.
 
-    This default test keeps the model outputs fitted on the original ``f`` and
-    tests only the candidate that was already chosen as the best one. It does not
-    account for the fitting or for picking the best of several candidates, so on
-    data where ``f`` is independent of ``Phi`` it selects at least one term more
-    often than ``alpha``. With ``selection_aware=True``, the forward stage
-    instead permutes ``f``, refits every least-squares model on the permuted
-    values, and records the largest score over all remaining candidates; the
-    observed best score is accepted if it reaches the :math:`(1-\alpha)`
-    percentile of these values. This follows the idea of the
-    maximum-statistic test of Novelli et al. [Novelli2019]_ (used in IDTxl)
-    and the max-T test of Westfall and Young [WestfallYoung1993]_: the null
-    takes the maximum over all candidates. Unlike IDTxl, which permutes each
-    candidate source, it permutes ``f`` and refits
-    the models, because the ER score depends on the fit. Like the default test,
-    this permutes ``f`` as a whole, so it is also approximate once some terms
-    are selected. The backward stage tests the weakest term, and choosing the
-    weakest makes it easier, not harder, to remove a term, so it uses the
-    default test in both cases (Novelli et al. use a minimum-statistic test
-    there, which keeps terms more easily).
+    The backward stage, and the forward stage with ``selection_aware=False``,
+    use :func:`~causationentropy.core.discovery.shuffle_test`. When there is a
+    conditioning output, it gives each sample the ``f`` value of a sample with a
+    similar conditioning output (a local shuffle; a value can be used twice when
+    all nearby samples are taken), which keeps the dependence of ``f`` on that
+    output approximately. With no conditioning output it permutes all samples.
+    The paper permutes all samples in every step. So ``selection_aware=False``
+    follows the forward test of the paper, but not exactly: it differs in the
+    p-value rule and, in steps with a conditioning output, in the shuffle.
+
+    The test of the paper (``selection_aware=False``) keeps the model outputs
+    fitted on the original ``f`` and tests only the candidate that was already
+    chosen as the best one. It does not account for the fitting or for picking
+    the best of several candidates, so on data where ``f`` is independent of
+    ``Phi`` it selects at least one term more often than ``alpha``. With
+    ``selection_aware=True`` (the default), the forward stage instead permutes
+    ``f``, refits every least-squares model on the permuted values, and records
+    the largest score over all remaining candidates; the observed best score is
+    accepted if its corrected p-value against these maxima is at most ``alpha``.
+    This follows the idea of the maximum-statistic test of Novelli et al.
+    [Novelli2019]_ (used in IDTxl) and the max-T test of Westfall and Young
+    [WestfallYoung1993]_: the null takes the maximum over all candidates. Unlike
+    IDTxl, which permutes each candidate source, it permutes ``f`` and refits
+    the models, because the ER score depends on the fit. Unlike
+    :func:`~causationentropy.core.discovery.shuffle_test`, it permutes all
+    samples of ``f``, as the paper does, also when some terms are already
+    selected; the permutation then breaks the dependence of ``f`` on the
+    selected terms, so in later steps the test is approximate. The backward
+    stage tests the weakest term, and choosing the weakest makes it easier, not
+    harder, to remove a term, so it uses
+    :func:`~causationentropy.core.discovery.shuffle_test` in both cases
+    (Novelli et al. use a minimum-statistic test there, which keeps terms more
+    easily). An undefined (NaN) score is never chosen as the best candidate, and
+    an undefined shuffled value makes the selection-aware test reject the term.
 
     Both tests permute the samples, so they assume the samples are
     exchangeable. Samples from a time series usually are not: neighbouring
     samples are similar, permuting destroys this, and the null values become
-    too small. In a check with 200 samples, 6 features, ``alpha=0.05`` and
-    50 shuffles, where ``f`` and every column of ``Phi`` were independent AR(1)
-    series with coefficient 0.8, at least one term was selected in 50% of 200
-    runs with the default test and in 27.5% with ``selection_aware=True``
-    (independent samples: 17.2% and 5.5% of 400 runs). The same limitation
-    applies to the shuffle test of
+    too small.
+
+    In checks with 6 features, ``alpha=0.05`` and 100 shuffles, where ``f``
+    was independent of ``Phi`` (independent normal samples), at least one term
+    was selected in 4.8%, 3.5%, 4.0% and 2.5% of the runs with
+    ``selection_aware=True`` for 200, 500, 1000 and 2000 samples (400, 400, 400
+    and 200 runs), and in 18.2%, 17.2%, 14.0% and 20.0% with the test of the
+    paper. With ``f = 0.5 x_0 - 0.5 x_3 + e`` (100 runs each), exactly the two
+    true terms were selected in 14%, 58% and 96% of the runs with
+    ``selection_aware=True`` for 200, 500 and 1000 samples, and in 25%, 70%
+    and 96% with the test of the paper: the selection-aware test needs more
+    samples to find weak terms. The cost can be larger for a weak term next to
+    a strong one, likely because permuting all samples also breaks the
+    dependence of ``f`` on the selected strong term: with
+    ``f = 5 x_0 + 0.25 x_1 + e`` (standard normal ``e``, 200 samples, 40 runs),
+    ``x_1`` was selected in 1 run with ``selection_aware=True`` and in 15 runs
+    with the test of the paper (``x_0`` in all runs). With series of 1000
+    samples where ``f`` and
+    every column of ``Phi`` were independent AR(1) series with coefficient 0.8,
+    at least one term was selected in 10.0% (selection-aware) and 29.0%
+    (paper) of 200 runs, so neither test is exact for time series.
+    The same limitation applies to the shuffle test of
     :func:`~causationentropy.core.discovery.discover_network`.
 
     Before every estimate, ``f`` and the model outputs are divided by the
     standard deviation of ``f``. Dividing all arguments by the same number does
-    not change the k-NN neighbour counts, so the estimates are unchanged; it only
-    sets the scale for the constant-output check.
+    not change the k-NN neighbour counts or the Gaussian estimate, so these
+    estimates are unchanged; a numeric KDE ``bandwidth`` applies to the divided
+    values (rule-based bandwidths are not affected).
 
     Mutual information does not change when a constant is added to a variable,
-    so a constant basis column can never pass the information criterion. A
-    constant offset is therefore handled with ``fit_intercept`` instead of a
-    column of ones in ``Phi``.
+    so a column of ones alone carries no information about ``f`` and is never
+    the first term selected. Once other terms are selected it can still be
+    selected, because it changes their least-squares fit. A constant offset is
+    therefore best handled with ``fit_intercept`` instead of a column of ones in
+    ``Phi``.
 
-    When the conditioning model output already fits ``f`` exactly (relative
-    residual below 1e-10), the conditional mutual information is set to zero:
-    ``f`` is then a function of the conditioning output, so the true value is
-    zero, but the k-NN estimate on nearly identical vectors is not. This stops the
+    The conditional mutual information is set to zero in two exact cases,
+    where the true value is zero but an estimate on nearly identical vectors is
+    not: when the new model output differs from the conditioning output only by
+    a constant (up to 1e-12 times the standard deviation of ``f``), for example
+    when a candidate column is a copy or a multiple of a selected one; and when
+    ``f`` minus the conditioning output is constant (standard deviation below
+    1e-10 times that of ``f``), so that ``f`` is a function of the conditioning
+    output. This stops the
     forward stage and lets the backward stage remove redundant terms on exact
     data. With noise-free states and numerical derivatives, ER can still add terms
     with tiny coefficients that fit the finite-difference error; exact derivatives
@@ -302,8 +361,8 @@ def entropic_regression(
     of :math:`I(f; f_\pi)` over 200 permutations :math:`\pi`; the constant term
     always added back after the backward stage and dropped again if its
     coefficient is smaller than the time step; and extra forward stopping rules.
-    ``alpha=0.01`` and ``n_shuffles=200`` use the same percentile and number of
-    permutations here, in the dynamic test.
+    ``alpha=0.01`` and ``n_shuffles=200`` use the same level and number of
+    permutations here, in the dynamic test with the corrected p-value.
 
     Each shuffle test costs ``n_shuffles`` estimates; with ``selection_aware=True``
     a forward test costs ``n_shuffles`` times the number of remaining candidates
@@ -324,6 +383,10 @@ def entropic_regression(
     .. [WestfallYoung1993] P. H. Westfall and S. S. Young, Resampling-Based
        Multiple Testing: Examples and Methods for p-Value Adjustment, Wiley
        (1993).
+    .. [PhipsonSmyth2010] B. Phipson and G. K. Smyth, "Permutation P-values
+       should never be zero: calculating exact P-values when permutations are
+       randomly drawn," Statistical Applications in Genetics and Molecular
+       Biology 9(1) (2010). doi:10.2202/1544-6115.1585.
     """
     f = np.asarray(f, dtype=float).ravel()
     Phi = np.asarray(Phi, dtype=float)
@@ -332,6 +395,9 @@ def entropic_regression(
     if Phi.shape[0] != f.size:
         raise ValueError(f"Phi has {Phi.shape[0]} rows but f has {f.size} samples.")
     rng = np.random.default_rng(rng)
+    if n_shuffles < 1:
+        raise ValueError("n_shuffles must be at least 1.")
+    _warn_if_alpha_unreachable(alpha, n_shuffles, selection_aware, stacklevel=3)
     if metric is None and information == "knn":
         metric = "chebyshev"
     scale = np.std(f)
@@ -346,10 +412,11 @@ def entropic_regression(
     def cmi(out, cond, target=f):
         if np.ptp(out) <= 1e-12 * scale:
             return 0.0  # a constant output carries no information about f
-        if cond is not None and np.linalg.norm(target - cond) <= 1e-10 * np.linalg.norm(
-            target
-        ):
-            return 0.0  # f is a function of cond, so I(out; f | cond) = 0
+        if cond is not None:
+            if np.ptp(out - cond) <= 1e-12 * scale:
+                return 0.0  # out is a function of cond, so I(out; f | cond) = 0
+            if np.std(target - cond) <= 1e-10 * scale:
+                return 0.0  # f is a function of cond, so I(out; f | cond) = 0
         return conditional_mutual_information(
             col(out),
             F if target is f else col(target),
@@ -384,14 +451,22 @@ def entropic_regression(
     def significant_selection_aware(S, candidates, value):
         # Null of the whole forward step: permute f, refit every model on the
         # permuted values, and keep the largest score over the candidates.
-        if value <= 0.0:
+        if not np.isfinite(value) or value <= 0.0:
             return False
         null = np.empty(n_shuffles)
         for b in range(n_shuffles):
             fp = f[rng.permutation(f.size)]
             zp = output(S, fp)
-            null[b] = max(cmi(output(S + [j], fp), zp, fp) for j in candidates)
-        return bool(value >= np.percentile(null, 100 * (1 - alpha)))
+            # np.max (not max) so that a NaN score is not silently dropped.
+            null[b] = np.max([cmi(output(S + [j], fp), zp, fp) for j in candidates])
+        if not np.all(np.isfinite(null)):
+            # Undefined null values: no decision, as in shuffle_test.
+            return False
+        # Corrected permutation p-value (Phipson and Smyth, 2010), the same
+        # rule as shuffle_test: under an exact null it passes at most alpha
+        # of the time.
+        p_value = (1 + np.sum(null >= value)) / (n_shuffles + 1)
+        return bool(p_value <= alpha)
 
     # Forward ER (Algorithm 1, lines 5-14).
     S = []
@@ -400,7 +475,8 @@ def entropic_regression(
         candidates = [j for j in range(Phi.shape[1]) if j not in S]
         outs = [output(S + [j]) for j in candidates]
         values = [cmi(o, z) for o in outs]
-        best = int(np.argmax(values))
+        # An undefined (NaN) score cannot be the best candidate.
+        best = int(np.argmax(np.where(np.isfinite(values), values, -np.inf)))
         if selection_aware:
             passed = significant_selection_aware(S, candidates, values[best])
         else:
@@ -458,9 +534,11 @@ class EntropicRegression:
         Bandwidth for the KDE estimator.
     random_state : int, np.random.Generator or None, default=None
         Seed for the shuffle tests.
-    selection_aware : bool, default=False
+    selection_aware : bool, default=True
         Use the selection-aware shuffle test in the forward stage (see
-        :func:`entropic_regression`). False keeps the test of the paper.
+        :func:`entropic_regression`). False uses the forward test of the paper,
+        run with :func:`~causationentropy.core.discovery.shuffle_test` (see the
+        Notes of :func:`entropic_regression`).
 
     Attributes
     ----------
@@ -505,7 +583,7 @@ class EntropicRegression:
         metric=None,
         bandwidth="silverman",
         random_state=None,
-        selection_aware=False,
+        selection_aware=True,
     ):
         self.degree = degree
         self.fit_intercept = fit_intercept
@@ -569,20 +647,26 @@ class EntropicRegression:
         self.coef_ = np.zeros((X.shape[1], Phi.shape[1]))
         self.intercept_ = np.zeros(X.shape[1])
         self.support_ = []
+        _warn_if_alpha_unreachable(
+            self.alpha, self.n_shuffles, self.selection_aware, stacklevel=3
+        )
         for i in range(X.shape[1]):
-            S, coef, b0 = entropic_regression(
-                X_dot[:, i],
-                Phi,
-                alpha=self.alpha,
-                n_shuffles=self.n_shuffles,
-                information=self.information,
-                k=self.k,
-                metric=self.metric,
-                bandwidth=self.bandwidth,
-                fit_intercept=self.fit_intercept,
-                rng=rng,
-                selection_aware=self.selection_aware,
-            )
+            with warnings.catch_warnings():
+                # Already warned once above, at the caller of fit.
+                warnings.filterwarnings("ignore", message="n_shuffles=.* too small")
+                S, coef, b0 = entropic_regression(
+                    X_dot[:, i],
+                    Phi,
+                    alpha=self.alpha,
+                    n_shuffles=self.n_shuffles,
+                    information=self.information,
+                    k=self.k,
+                    metric=self.metric,
+                    bandwidth=self.bandwidth,
+                    fit_intercept=self.fit_intercept,
+                    rng=rng,
+                    selection_aware=self.selection_aware,
+                )
             self.support_.append(S)
             self.coef_[i] = coef
             self.intercept_[i] = b0

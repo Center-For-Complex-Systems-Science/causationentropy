@@ -1,5 +1,7 @@
 """Tests for entropic regression equation discovery (issue #8)."""
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -94,6 +96,44 @@ class TestEntropicRegressionFunction:
         assert np.all(coef[[1, 2, 4, 5]] == 0)
         assert b0 == 0.0
 
+    @pytest.mark.parametrize("selection_aware", [True, False])
+    @pytest.mark.parametrize("factor", [1.0, 2.0])
+    def test_copied_column_gaussian(self, selection_aware, factor):
+        # A column that is a multiple of a selected one adds nothing, so its
+        # score is 0 (not NaN) and the true second term is still found.
+        rng = np.random.default_rng(0)
+        x0, x2 = rng.normal(size=100), rng.normal(size=100)
+        Phi = np.column_stack([x0, factor * x0, x2])
+        f = 2.0 * x0 + 1.5 * x2 + 0.1 * rng.normal(size=100)
+        S, _, _ = entropic_regression(
+            f,
+            Phi,
+            information="gaussian",
+            n_shuffles=50,
+            rng=1,
+            selection_aware=selection_aware,
+        )
+        assert S == [0, 2]
+
+    def test_large_constant_offset(self):
+        # The exact-fit check must not depend on the mean of f.
+        rng = np.random.default_rng(3)
+        Phi = rng.normal(size=(200, 3))
+        small = 1e-5 * (Phi[:, 0] + Phi[:, 1])
+        for offset in (0.0, 1e6):
+            S, _, b0 = entropic_regression(
+                offset + small, Phi, fit_intercept=True, n_shuffles=50, rng=1
+            )
+            assert S == [0, 1]
+
+    @pytest.mark.parametrize("n_shuffles", [0, -1])
+    def test_invalid_n_shuffles(self, n_shuffles):
+        rng = np.random.default_rng(1)
+        with pytest.raises(ValueError, match="at least 1"):
+            entropic_regression(
+                rng.normal(size=50), rng.normal(size=(50, 2)), n_shuffles=n_shuffles
+            )
+
     def test_pure_noise_selects_nothing(self):
         rng = np.random.default_rng(2)
         S, coef, _ = entropic_regression(
@@ -137,7 +177,7 @@ class TestEntropicRegressionFunction:
         rng = np.random.default_rng(8)
         Phi = rng.normal(size=(200, 3))
         f = Phi[:, 0] + 0.1 * rng.normal(size=200)
-        entropic_regression(f, Phi, n_shuffles=10, rng=9)
+        entropic_regression(f, Phi, n_shuffles=20, rng=9)
         assert (True, "chebyshev") in metrics
         assert (False, "chebyshev") in metrics
         assert {m for _, m in metrics} == {"chebyshev"}
@@ -148,14 +188,29 @@ class TestEntropicRegressionFunction:
 
 
 class TestSelectionAware:
-    def test_default_is_paper_test(self):
+    def test_default_is_selection_aware(self, monkeypatch):
+        # The default forward test refits on permuted targets; the paper's
+        # test (selection_aware=False) never refits on a permuted target.
+        import causationentropy.core.estimators as est
+
         rng = np.random.default_rng(10)
         Phi = rng.normal(size=(150, 4))
         f = Phi[:, 1] + rng.normal(size=150)
         a = entropic_regression(f, Phi, n_shuffles=30, rng=11)
-        b = entropic_regression(f, Phi, n_shuffles=30, rng=11, selection_aware=False)
+        b = entropic_regression(f, Phi, n_shuffles=30, rng=11, selection_aware=True)
         assert a[0] == b[0]
         assert np.array_equal(a[1], b[1])
+
+        targets = []
+        original = est._least_squares
+
+        def recording(Phi, f, S, intercept):
+            targets.append(f)
+            return original(Phi, f, S, intercept)
+
+        monkeypatch.setattr(est, "_least_squares", recording)
+        entropic_regression(f, Phi, n_shuffles=30, rng=11, selection_aware=False)
+        assert all(np.array_equal(t, f) for t in targets)
 
     def test_recovers_sparse_linear_model(self):
         rng = np.random.default_rng(0)
@@ -183,12 +238,112 @@ class TestSelectionAware:
         rng = np.random.default_rng(12)
         Phi = rng.normal(size=(100, 3))
         f = 0.5 * Phi[:, 0] + rng.normal(size=100)  # first score > 0, so shuffles run
-        entropic_regression(f, Phi, n_shuffles=10, rng=13, selection_aware=True)
+        entropic_regression(f, Phi, n_shuffles=20, rng=13, selection_aware=True)
         permuted = [t for t in targets if not np.array_equal(t, f)]
-        assert len(permuted) >= 10 * 3
+        assert len(permuted) >= 20 * 3
         assert all(np.array_equal(np.sort(t), np.sort(f)) for t in permuted)
 
-    def test_model_passes_option(self, monkeypatch):
+    def test_uses_corrected_p_value(self, monkeypatch):
+        # A term passes only if (1 + #{null >= observed}) / (n_shuffles + 1)
+        # <= alpha (Phipson and Smyth, 2010). With 19 shuffles and alpha 0.05,
+        # one null maximum equal to the observed score gives p = 2/20 = 0.1, so
+        # the term must fail. The 95th percentile of the 19 null maxima is then
+        # at most the observed score, so the percentile rule would accept it.
+        import causationentropy.core.estimators as est
+
+        rng = np.random.default_rng(15)
+        Phi = rng.normal(size=(120, 3))
+        f = 0.6 * Phi[:, 0] + rng.normal(size=120)
+        S, _, _ = entropic_regression(
+            f, Phi, n_shuffles=19, rng=16, selection_aware=True
+        )
+        assert S == [0]  # strong term: no null maximum reaches it, p = 0.05
+
+        calls = []
+        original = est.conditional_mutual_information
+
+        def one_tied_null(*args, **kwargs):
+            # Calls 1-3 are the observed first-step scores of the 3 candidates;
+            # call 4 is the first estimate on a permuted f. Return the observed
+            # best score there, so one null maximum ties with it.
+            value = original(*args, **kwargs)
+            calls.append(value)
+            return max(calls[:3]) if len(calls) == 4 else value
+
+        monkeypatch.setattr(est, "conditional_mutual_information", one_tied_null)
+        S, _, _ = entropic_regression(
+            f, Phi, n_shuffles=19, rng=16, selection_aware=True
+        )
+        assert S == []
+
+    @pytest.mark.parametrize("nan_call", [4, 5])
+    def test_undefined_null_value_does_not_pass(self, monkeypatch, nan_call):
+        # A NaN among the shuffled scores makes the test undecided, so the
+        # term is not accepted (as in shuffle_test). Calls 4 and 5 are the
+        # first and second candidate on the first permuted f.
+        import causationentropy.core.estimators as est
+
+        rng = np.random.default_rng(15)
+        Phi = rng.normal(size=(120, 3))
+        f = 0.6 * Phi[:, 0] + rng.normal(size=120)
+        calls = []
+        original = est.conditional_mutual_information
+
+        def one_nan_null(*args, **kwargs):
+            calls.append(1)
+            value = original(*args, **kwargs)
+            return np.nan if len(calls) == nan_call else value
+
+        monkeypatch.setattr(est, "conditional_mutual_information", one_nan_null)
+        S, _, _ = entropic_regression(
+            f, Phi, n_shuffles=19, rng=16, selection_aware=True
+        )
+        assert S == []
+
+    def test_warns_when_alpha_unreachable(self):
+        rng = np.random.default_rng(17)
+        Phi = rng.normal(size=(60, 2))
+        f = Phi[:, 0] + rng.normal(size=60)
+        with pytest.warns(UserWarning, match="too small"):
+            S, _, _ = entropic_regression(
+                f, Phi, n_shuffles=10, rng=18, selection_aware=True
+            )
+        assert S == []
+
+    def test_undefined_observed_score_is_not_chosen(self, monkeypatch):
+        # Call 2 is the observed first-step score of the noise column 1. A NaN
+        # there must not be chosen as the best candidate.
+        import causationentropy.core.estimators as est
+
+        rng = np.random.default_rng(15)
+        Phi = rng.normal(size=(120, 3))
+        f = 0.6 * Phi[:, 0] + rng.normal(size=120)
+        calls = []
+        original = est.conditional_mutual_information
+
+        def one_nan_score(*args, **kwargs):
+            calls.append(1)
+            value = original(*args, **kwargs)
+            return np.nan if len(calls) == 2 else value
+
+        monkeypatch.setattr(est, "conditional_mutual_information", one_nan_score)
+        S, _, _ = entropic_regression(
+            f, Phi, n_shuffles=19, rng=16, selection_aware=True
+        )
+        assert S == [0]
+
+    def test_warns_once_at_model_caller(self):
+        rng = np.random.default_rng(17)
+        X = rng.normal(size=(60, 2))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            EntropicRegression(degree=1, n_shuffles=10, random_state=0).fit(X, X_dot=-X)
+        too_small = [w for w in caught if "too small" in str(w.message)]
+        assert len(too_small) == 1
+        assert too_small[0].filename == __file__
+
+    @pytest.mark.parametrize("selection_aware", [True, False])
+    def test_model_passes_option(self, monkeypatch, selection_aware):
         import causationentropy.core.estimators as est
 
         seen = []
@@ -203,9 +358,9 @@ class TestSelectionAware:
         X = rng.normal(size=(120, 2))
         X_dot = -X + 0.1 * rng.normal(size=(120, 2))
         EntropicRegression(
-            degree=1, n_shuffles=10, random_state=0, selection_aware=True
+            degree=1, n_shuffles=20, random_state=0, selection_aware=selection_aware
         ).fit(X, X_dot=X_dot)
-        assert seen == [True, True]
+        assert seen == [selection_aware, selection_aware]
 
 
 class TestEntropicRegressionModel:

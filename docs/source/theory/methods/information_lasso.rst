@@ -44,30 +44,17 @@ where:
 Information-Theoretic Weights
 =============================
 
-The broader info-LASSO family can derive :math:`w_j` from conditional
-mutual information. The standalone Path A implementation in this package is
-the empty-conditioning specialization of that family.
-
-General Conditional Form
-------------------------
-
-For each potential predictor :math:`X_j^{(t-\tau)}`, a general conditioned
-weight can be written as:
+By default, each candidate is scored conditional on every other lagged
+predictor, including target history when it is not itself the candidate.
+Writing :math:`X_{-j}` for those predictors,
 
 .. math::
 
-   w_{j,\tau} = \frac{I(X_j^{(t-\tau)}; X_i^{(t)} | \mathbf{Z}_i)}{\sum_{k,\tau'} I(X_k^{(t-\tau')}; X_i^{(t)} | \mathbf{Z}_i)}
+   w_j = \frac{I(X_j;Y\mid X_{-j})}{\sum_k I(X_k;Y\mid X_{-k})}.
 
-For the current standalone ``method="information_lasso"`` pathway,
-:math:`\mathbf{Z}_i = \varnothing`. Therefore
-
-.. math::
-
-   I(X_j; Y | \varnothing) = I(X_j; Y),
-
-and the implemented base weights are marginal-information weights. Conditioned
-screening with a non-empty target-history set is handled separately by the
-screened-oCSE pathway rather than by Path A.
+Marginal weighting remains available explicitly. Sampled conditioning
+averages CMI over randomly selected subsets of the other predictors.
+This is an approximation strategy, not an identity for full CMI.
 
 Adaptive Weighting
 ------------------
@@ -190,19 +177,28 @@ Two-Stage Implementation
 Current Standalone Implementation
 ---------------------------------
 
-The public method="information_lasso" pathway implements the two-stage
-weighted-LASSO approach above.
+The public ``method="information_lasso"`` pathway uses the two-stage
+weighted-LASSO approach. Set ``information_lasso_conditioning`` to select:
 
-For each lagged candidate, the standalone pathway computes
+- ``"auto"`` (default): full CMI except when the Gaussian joint
+  covariance cannot be full rank given the number of observations.
+- ``"full"``: condition on all other lagged predictors.
+- ``"marginal"``: use an empty conditioning set as in the earlier MI variant.
+- ``"sampled"``: average CMI over subsets of other lagged predictors.
 
-.. math::
+Sampled mode uses ``information_lasso_conditioning_size`` (default 25)
+and ``information_lasso_conditioning_repeats`` (default 3). For Gaussian
+estimation the set size is capped at the number of aligned observations
+minus three. These are configurable sampling parameters, not a measured
+runtime crossover. Sampling is controlled by ``random_state``. Full Gaussian
+CMI rejects rank-deficient joint covariance; near-collinearity and
+high-dimensional nonparametric estimation can reduce reliability. For
+example, users can explicitly request smaller sampled sets.
 
-   w_j = \frac{I(X_j;Y | \varnothing)}{\sum_k I(X_k;Y | \varnothing)}
-       = \frac{I(X_j;Y)}{\sum_k I(X_k;Y)}.
+Ordinary ``method="lasso"`` is unchanged and remains independent of
+Information-LASSO.
 
-In code, the empty conditioning set is represented by ``Z=None``. This is an
-intentional scope choice for standalone Path A, not an implicit use of the
-target-history conditioning set. The normalized information weights are then
+The normalized information weights are then
 used as predictor-specific penalty weights. Equivalently, scaling column
 j of the design matrix by w_j lets the existing LASSO solvers optimize
 

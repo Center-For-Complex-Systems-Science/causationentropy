@@ -434,11 +434,17 @@ def test_screened_proposal_explicitly_preserves_marginal_mode(monkeypatch):
     Y = X[:, [0]] + rng.normal(size=(80, 1))
     history = rng.normal(size=(80, 1))
     proposal = Mock(return_value=[0])
-    monkeypatch.setattr(discovery, "information_lasso_optimal_causation_entropy", proposal)
-    monkeypatch.setattr(discovery, "conditional_mutual_information", Mock(return_value=1.0))
+    monkeypatch.setattr(
+        discovery, "information_lasso_optimal_causation_entropy", proposal
+    )
+    monkeypatch.setattr(
+        discovery, "conditional_mutual_information", Mock(return_value=1.0)
+    )
     monkeypatch.setattr(
         discovery, "standard_optimal_causation_entropy", Mock(return_value=[0])
     )
-    result = discovery.information_screened_optimal_causation_entropy(X, Y, history, rng)
+    result = discovery.information_screened_optimal_causation_entropy(
+        X, Y, history, rng
+    )
     assert result == [0]
     assert proposal.call_args.kwargs["conditioning"] == "marginal"

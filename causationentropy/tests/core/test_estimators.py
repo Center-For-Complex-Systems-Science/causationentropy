@@ -115,16 +115,50 @@ class TestEntropicRegressionFunction:
         )
         assert S == [0, 2]
 
-    def test_large_constant_offset(self):
-        # The exact-fit check must not depend on the mean of f.
-        rng = np.random.default_rng(3)
-        Phi = rng.normal(size=(200, 3))
-        small = 1e-5 * (Phi[:, 0] + Phi[:, 1])
-        for offset in (0.0, 1e6):
-            S, _, b0 = entropic_regression(
-                offset + small, Phi, fit_intercept=True, n_shuffles=50, rng=1
-            )
-            assert S == [0, 1]
+    @pytest.mark.parametrize("selection_aware", [True, False])
+    @pytest.mark.parametrize("information", ["gaussian", "knn"])
+    def test_large_constant_offset(self, information, selection_aware):
+        # The exact-fit checks must not depend on the mean of f. With a mean of
+        # 1e6, the exact fit leaves rounding errors far above 1e-10 * std(f);
+        # without a rounding allowance, the estimators then test x2 on rounding
+        # noise (Gaussian: x2 was wrongly selected for 23 of 30 seeds). Without
+        # an offset, f is fitted exactly and the Gaussian estimate can be +inf
+        # (seed 9), which must count as the best score, not as undefined.
+        seeds = range(10) if information == "gaussian" else range(3)
+        for seed in seeds:
+            rng = np.random.default_rng(seed)
+            Phi = rng.normal(size=(200, 3))
+            small = 1e-5 * (Phi[:, 0] + Phi[:, 1])
+            for offset in (0.0, 1e6):
+                S, _, _ = entropic_regression(
+                    offset + small,
+                    Phi,
+                    fit_intercept=True,
+                    information=information,
+                    n_shuffles=50,
+                    rng=seed,
+                    selection_aware=selection_aware,
+                )
+                assert S == [0, 1], (seed, offset)
+
+    @pytest.mark.parametrize("selection_aware", [True, False])
+    def test_large_constant_offset_keeps_resolvable_weak_term(self, selection_aware):
+        # The numerical allowance for a large intercept must not become a
+        # sparsity threshold.  At 1e6, a 1e-7 coefficient is well above the
+        # float64 spacing and should remain detectable in exact data.
+        rng = np.random.default_rng(123)
+        Phi = rng.normal(size=(400, 3))
+        f = 1e6 + 1e-5 * Phi[:, 0] + 1e-5 * Phi[:, 1] + 1e-7 * Phi[:, 2]
+        S, _, _ = entropic_regression(
+            f,
+            Phi,
+            fit_intercept=True,
+            information="gaussian",
+            n_shuffles=50,
+            rng=1,
+            selection_aware=selection_aware,
+        )
+        assert S == [0, 1, 2]
 
     @pytest.mark.parametrize("n_shuffles", [0, -1])
     def test_invalid_n_shuffles(self, n_shuffles):

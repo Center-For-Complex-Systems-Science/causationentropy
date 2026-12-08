@@ -144,10 +144,17 @@ def _least_squares(Phi, f, S, intercept):
         return np.zeros(0), b0, np.full(f.shape, b0)
     A = Phi[:, S]
     if intercept:
-        A = np.column_stack([A, np.ones(len(f))])
-    sol = np.linalg.lstsq(A, f, rcond=None)[0]
-    coef, b0 = (sol[:-1], float(sol[-1])) if intercept else (sol, 0.0)
-    return coef, b0, A @ sol
+        # Fit the varying part separately from the intercept.  Appending a
+        # column of ones to an uncentred target can lose the small variations
+        # of f when its mean is large (for example, 1e6 + 1e-5 * x).
+        A_mean = np.mean(A, axis=0)
+        f_mean = float(np.mean(f))
+        coef = np.linalg.lstsq(A - A_mean, f - f_mean, rcond=None)[0]
+        b0 = f_mean - float(A_mean @ coef)
+    else:
+        coef = np.linalg.lstsq(A, f, rcond=None)[0]
+        b0 = 0.0
+    return coef, b0, A @ coef + b0
 
 
 def _warn_if_alpha_unreachable(alpha, n_shuffles, selection_aware, stacklevel):
@@ -302,6 +309,8 @@ def entropic_regression(
     (Novelli et al. use a minimum-statistic test there, which keeps terms more
     easily). An undefined (NaN) score is never chosen as the best candidate, and
     an undefined shuffled value makes the selection-aware test reject the term.
+    An infinite score, which the Gaussian estimator gives when a model fits
+    ``f`` exactly, is the largest possible score, and the term is kept.
 
     Both tests permute the samples, so they assume the samples are
     exchangeable. Samples from a time series usually are not: neighbouring
@@ -350,11 +359,13 @@ def entropic_regression(
     when a candidate column is a copy or a multiple of a selected one; and when
     ``f`` minus the conditioning output is constant (standard deviation below
     1e-10 times that of ``f``), so that ``f`` is a function of the conditioning
-    output. This stops the
-    forward stage and lets the backward stage remove redundant terms on exact
-    data. With noise-free states and numerical derivatives, ER can still add terms
-    with tiny coefficients that fit the finite-difference error; exact derivatives
-    (``X_dot``) or a smaller time step avoid this.
+    output. Both tolerances, and the one for a constant output, also allow for
+    a few units in the last place of ``f``. This accounts for input
+    quantization when ``f`` has a large mean without hiding weak terms. This
+    stops the forward stage and lets the backward stage remove redundant terms
+    on exact data. With noise-free states and numerical derivatives, ER can
+    still add terms with tiny coefficients that fit the finite-difference error;
+    exact derivatives (``X_dot``) or a smaller time step avoid this.
 
     The authors' MATLAB package ERFit (version 1.1.0) makes different default
     choices: a static tolerance, computed once per equation as the 0.99 quantile
@@ -408,14 +419,19 @@ def entropic_regression(
         return None if v is None else (v / scale).reshape(-1, 1)
 
     F = col(f)
+    # Even after a centred fit, values such as 1e6 + 1e-5*x are quantized at
+    # the spacing of numbers near 1e6.  Allow a few ULPs for that representation
+    # error; a broad multiple of eps*max|f| would also hide real weak terms.
+    max_abs_f = np.max(np.abs(f))
+    rounding = 8.0 * np.spacing(max_abs_f)
 
     def cmi(out, cond, target=f):
-        if np.ptp(out) <= 1e-12 * scale:
+        if np.ptp(out) <= 1e-12 * scale + rounding:
             return 0.0  # a constant output carries no information about f
         if cond is not None:
-            if np.ptp(out - cond) <= 1e-12 * scale:
+            if np.ptp(out - cond) <= 1e-12 * scale + rounding:
                 return 0.0  # out is a function of cond, so I(out; f | cond) = 0
-            if np.std(target - cond) <= 1e-10 * scale:
+            if np.std(target - cond) <= 1e-10 * scale + rounding:
                 return 0.0  # f is a function of cond, so I(out; f | cond) = 0
         return conditional_mutual_information(
             col(out),
@@ -430,6 +446,11 @@ def entropic_regression(
     def significant(out, cond, value):
         if value <= 0.0:
             return False
+        if value == np.inf:
+            # Infinite estimate (Gaussian estimator, out fits f exactly): f is
+            # a function of out, so the term is kept. shuffle_test would treat
+            # the infinite value as undefined.
+            return True
         result = shuffle_test(
             F,
             col(out),
@@ -451,7 +472,7 @@ def entropic_regression(
     def significant_selection_aware(S, candidates, value):
         # Null of the whole forward step: permute f, refit every model on the
         # permuted values, and keep the largest score over the candidates.
-        if not np.isfinite(value) or value <= 0.0:
+        if np.isnan(value) or value <= 0.0:
             return False
         null = np.empty(n_shuffles)
         for b in range(n_shuffles):
@@ -459,7 +480,7 @@ def entropic_regression(
             zp = output(S, fp)
             # np.max (not max) so that a NaN score is not silently dropped.
             null[b] = np.max([cmi(output(S + [j], fp), zp, fp) for j in candidates])
-        if not np.all(np.isfinite(null)):
+        if np.any(np.isnan(null)):
             # Undefined null values: no decision, as in shuffle_test.
             return False
         # Corrected permutation p-value (Phipson and Smyth, 2010), the same
@@ -475,8 +496,9 @@ def entropic_regression(
         candidates = [j for j in range(Phi.shape[1]) if j not in S]
         outs = [output(S + [j]) for j in candidates]
         values = [cmi(o, z) for o in outs]
-        # An undefined (NaN) score cannot be the best candidate.
-        best = int(np.argmax(np.where(np.isfinite(values), values, -np.inf)))
+        # An undefined (NaN) score cannot be the best candidate; an infinite
+        # one (exact fit) is the best.
+        best = int(np.argmax(np.where(np.isnan(values), -np.inf, values)))
         if selection_aware:
             passed = significant_selection_aware(S, candidates, values[best])
         else:

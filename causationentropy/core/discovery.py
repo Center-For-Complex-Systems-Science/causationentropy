@@ -654,9 +654,7 @@ def information_lasso_optimal_causation_entropy(
     mode = conditioning
     if mode == "auto":
         exceeds_budget = n_features - 1 > conditioning_size
-        insufficient_samples = (
-            information == "gaussian" and n_samples <= n_features + 1
-        )
+        insufficient_samples = information == "gaussian" and n_samples <= n_features + 1
         mode = "sampled" if exceeds_budget or insufficient_samples else "full"
 
     size = min(conditioning_size, n_features - 1)

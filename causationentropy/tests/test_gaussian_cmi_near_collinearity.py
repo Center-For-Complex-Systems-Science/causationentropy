@@ -8,7 +8,9 @@ from causationentropy.core.information.conditional_mutual_information import (
     conditional_mutual_information,
     gaussian_conditional_mutual_information,
 )
-from causationentropy.core.information.gaussian_shuffle_cache import GaussianShuffleCache
+from causationentropy.core.information.gaussian_shuffle_cache import (
+    GaussianShuffleCache,
+)
 
 
 @pytest.mark.parametrize("epsilon", [1e-4, 1e-6, 1e-8, 1e-10])
@@ -22,7 +24,7 @@ def test_gaussian_cmi_near_collinear_residual(epsilon):
         return a - design @ np.linalg.lstsq(design, a, rcond=None)[0]
 
     rho = np.corrcoef(residual(u).ravel(), residual(y).ravel())[0, 1]
-    expected = -0.5 * np.log1p(-rho**2)
+    expected = -0.5 * np.log1p(-(rho**2))
     value = conditional_mutual_information(x, y, z)
     assert np.isfinite(value)
     np.testing.assert_allclose(value, expected, rtol=2e-5, atol=2e-6)

@@ -44,8 +44,8 @@ where:
 Information-Theoretic Weights
 =============================
 
-By default, each candidate is scored conditional on every other lagged
-predictor, including target history when it is not itself the candidate.
+With full conditioning, each candidate is scored conditional on every other
+lagged predictor, including target history when it is not itself the candidate.
 Writing :math:`X_{-j}` for those predictors,
 
 .. math::
@@ -180,19 +180,26 @@ Current Standalone Implementation
 The public ``method="information_lasso"`` pathway uses the two-stage
 weighted-LASSO approach. Set ``information_lasso_conditioning`` to select:
 
-- ``"auto"`` (default): full CMI except when the Gaussian joint
-  covariance cannot be full rank given the number of observations.
-- ``"full"``: condition on all other lagged predictors.
+- ``"auto"`` (default): full CMI when the number of other predictors is at
+  most the configured conditioning size and the Gaussian sample count permits;
+  otherwise use sampled CMI.
+- ``"full"``: explicitly condition on all other lagged predictors, ignoring the
+  size budget (Gaussian rank and sample-count checks still apply).
 - ``"marginal"``: use an empty conditioning set as in the earlier MI variant.
 - ``"sampled"``: average CMI over subsets of other lagged predictors.
 
-Sampled mode uses ``information_lasso_conditioning_size`` (default 25)
-and ``information_lasso_conditioning_repeats`` (default 3). For Gaussian
+Auto and sampled modes use ``information_lasso_conditioning_size`` (default
+25) as a configurable conditioning-dimension budget and
+``information_lasso_conditioning_repeats`` (default 3) for sampled sets. For Gaussian
 estimation the set size is capped at the number of aligned observations
 minus three. These are configurable sampling parameters, not a measured
-runtime crossover. Sampling is controlled by ``random_state``. Full Gaussian
-CMI rejects rank-deficient joint covariance; near-collinearity and
-high-dimensional nonparametric estimation can reduce reliability. For
+runtime crossover or universal statistical optimum. Sampling is controlled by ``random_state``. Full Gaussian
+CMI rejects rank-deficient joint covariance. For ill-conditioned full-rank
+inputs, the Gaussian estimator can use a QR-based fallback, which evaluates
+the same conditional information without forming the Gram matrix. Numerical
+stability of the information score does not guarantee stable LASSO support:
+severely ill-conditioned Gaussian conditioning emits a runtime warning.
+High-dimensional nonparametric estimation can also reduce reliability. For
 example, users can explicitly request smaller sampled sets.
 
 Ordinary ``method="lasso"`` is unchanged and remains independent of

@@ -173,14 +173,14 @@ def test_conditioning_modes(mode):
             conditioning_size=2,
             conditioning_repeats=repeats,
         )
-    assert cmi.call_count == (18 if mode == "sampled" else 6)
+    assert cmi.call_count == (18 if mode in ("auto", "sampled") else 6)
     for call in cmi.call_args_list:
         candidate, target, z = call.args
         j = next(i for i in range(6) if np.array_equal(candidate, X[:, [i]]))
         np.testing.assert_array_equal(target, Y)
         if mode == "marginal":
             assert z is None
-        elif mode in ("auto", "full"):
+        elif mode == "full":
             np.testing.assert_array_equal(z, np.delete(X, j, axis=1))
         else:
             assert z.shape == (60, 2)
@@ -291,3 +291,25 @@ def test_sampled_weights_average_before_normalization():
             conditioning_repeats=2,
         )
     np.testing.assert_allclose(fitted.fit.call_args.args[0], X * [0.2, 0.3, 0.5])
+
+
+@pytest.mark.parametrize("information", ["gaussian", "kde"])
+@pytest.mark.parametrize("features", [26, 27])
+def test_auto_conditioning_honors_default_budget(information, features):
+    rng = np.random.default_rng(21)
+    X = rng.normal(size=(200, features))
+    Y = rng.normal(size=(200, 1))
+    with patch(
+        "causationentropy.core.discovery.conditional_mutual_information",
+        return_value=0.0,
+    ) as cmi:
+        assert (
+            information_lasso_optimal_causation_entropy(
+                X, Y, rng, information=information
+            )
+            == []
+        )
+    expected_calls = features if features == 26 else 3 * features
+    assert cmi.call_count == expected_calls
+    for call in cmi.call_args_list:
+        assert call.args[2].shape == (200, 25)

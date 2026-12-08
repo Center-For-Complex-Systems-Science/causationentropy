@@ -127,10 +127,10 @@ def discover_network(
         shuffle test for all ``n * max_lag`` candidates per target.
     information_lasso_conditioning : str, default='auto'
         Weight conditioning strategy for Information-LASSO only: 'auto',
-        'full', 'marginal', or 'sampled'. Auto uses full conditioning unless
-        the Gaussian sample covariance cannot be full rank by sample count.
+        'full', 'marginal', or 'sampled'. Auto uses full conditioning within the configured budget and
+        Gaussian sample-count limit; otherwise it samples conditioning sets.
     information_lasso_conditioning_size : int, default=25
-        Maximum number of other lagged predictors in a sampled set.
+        Maximum number of other lagged predictors in auto or sampled mode.
     information_lasso_conditioning_repeats : int, default=3
         Number of independently sampled sets per candidate. Uses random_state.
 
@@ -558,7 +558,7 @@ def information_lasso_optimal_causation_entropy(
     r"""
     Select predictors with information-weighted LASSO.
 
-    By default, each candidate receives conditional mutual information
+    With full conditioning, each candidate receives conditional mutual information
     given all other lagged predictors (including target history when it
     is not the candidate):
 
@@ -566,6 +566,8 @@ def information_lasso_optimal_causation_entropy(
 
         w_j = \frac{I(X_j; Y \mid X_{-j})}{\sum_k I(X_k; Y \mid X_{-k})}.
 
+    Auto uses full conditioning when the number of other predictors is within
+    conditioning_size and the Gaussian sample count permits; otherwise it samples.
     Marginal MI and sampled CMI are explicit alternatives. Sampled CMI
     averages over independently drawn subsets of other predictors; it
     is not generally equal to full CMI.
@@ -610,10 +612,11 @@ def information_lasso_optimal_causation_entropy(
         Bandwidth used by KDE information estimators.
 
     conditioning : str, default='auto'
-        Full conditioning unless the Gaussian covariance has insufficient
-        samples for full rank. Explicit modes: 'full', 'marginal', 'sampled'.
+        Full conditioning within conditioning_size and the Gaussian sample-count
+        limit; otherwise sampled conditioning. Explicit modes: 'full', 'marginal', 'sampled'.
     conditioning_size : int, default=25
-        Maximum number of other predictors in each sampled set.
+        Maximum number of other predictors in auto or each sampled set.
+        Explicit full conditioning ignores this budget.
     conditioning_repeats : int, default=3
         Number of independent conditioning subsets per candidate.
 
@@ -628,6 +631,8 @@ def information_lasso_optimal_causation_entropy(
     the sample size. When predictors are at least as numerous as the available
     samples, LassoCV uses the existing cross_val parameter to choose the
     regularization strength instead of falling back to a fixed default penalty.
+    Ill-conditioned Gaussian conditioning emits a warning: accurate information
+    weights do not guarantee reliable sparse support under near collinearity.
     """
     n_samples, n_features = X.shape
     if conditioning not in ("auto", "full", "marginal", "sampled"):
@@ -648,11 +653,11 @@ def information_lasso_optimal_causation_entropy(
 
     mode = conditioning
     if mode == "auto":
-        mode = (
-            "sampled"
-            if information == "gaussian" and n_samples <= n_features + 1
-            else "full"
+        exceeds_budget = n_features - 1 > conditioning_size
+        insufficient_samples = (
+            information == "gaussian" and n_samples <= n_features + 1
         )
+        mode = "sampled" if exceeds_budget or insufficient_samples else "full"
 
     size = min(conditioning_size, n_features - 1)
     if information == "gaussian" and n_features > 1:
@@ -676,16 +681,31 @@ def information_lasso_optimal_causation_entropy(
         """Reject an undefined Gaussian conditional covariance."""
         centered = joint - np.mean(joint, axis=0)
         scale = np.linalg.norm(centered, axis=0)
+        message = (
+            "Information-LASSO Gaussian conditioning has a singular "
+            "joint covariance; remove redundant predictors or use "
+            "smaller sampled conditioning sets."
+        )
         if (
             not np.isfinite(centered).all()
             or not np.isfinite(scale).all()
             or np.any(scale == 0)
-            or np.linalg.matrix_rank(centered / scale) < joint.shape[1]
         ):
-            raise ValueError(
-                "Information-LASSO Gaussian conditioning has a singular "
-                "joint covariance; remove redundant predictors or use "
-                "smaller sampled conditioning sets."
+            raise ValueError(message)
+        singular_values = np.linalg.svd(centered / scale, compute_uv=False)
+        eps = np.finfo(singular_values.dtype).eps
+        if (
+            singular_values.size < joint.shape[1]
+            or singular_values[-1] <= singular_values[0] * max(joint.shape) * eps
+        ):
+            raise ValueError(message)
+        if singular_values[-1] <= singular_values[0] * np.sqrt(eps):
+            warnings.warn(
+                "Information-LASSO Gaussian conditioning is ill-conditioned; "
+                "weighted-LASSO support may be unreliable even when Gaussian "
+                "CMI can be evaluated stably.",
+                RuntimeWarning,
+                stacklevel=2,
             )
 
     if information == "gaussian" and mode == "full" and n_features > 1:

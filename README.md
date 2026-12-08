@@ -41,7 +41,7 @@ pip install causationentropy
 ```bash
 git clone https://github.com/Center-For-Complex-Systems-Science/causationentropy.git
 cd causationentropy
-pip install -e .
+pip install -e ".[dev]"
 ```
 
 ##### Run the tests
@@ -56,6 +56,12 @@ python -m pytest causationentropy/tests/ --cov=causationentropy --cov-report=xml
 ```
 
 ### Basic Usage
+
+Before discovery, assess stationarity and address trend and seasonality as
+appropriate for each variable. ADF or KPSS tests provide evidence, not proof
+of stationarity. The current estimators do not implement symbolic entropy
+estimation; check your version's documentation for symbolic support. See the
+[data preparation guide](https://causationentropy.readthedocs.io/en/latest/tutorials/basic_usage.html#preparing-your-data).
 
 Get the relationships as a Pandas data frame:
 ```python
@@ -74,6 +80,7 @@ df.head()
 
 Plot the causal network:
 ```python
+import pandas as pd
 from causationentropy import discover_network
 from causationentropy.core.plotting import plot_causal_network
 
@@ -143,7 +150,7 @@ This measures how much variable X tells us about variable Y, beyond what we alre
 **Causal Discovery Rule**: Variable X causes Y if knowing X(t) significantly improves prediction of Y(t+1), even when controlling for all other relevant variables.
 
 The algorithm implements a two-phase approach:
-1. **Forward Selection**: Iteratively adds predictors that maximize conditional mutual information until no new statistically significant variable is discovered
+1. **Forward Selection**: Tests candidates using conditional mutual information. Standard oCSE continues with remaining candidates after a failed significance test, whereas alternative oCSE stops forward selection on failure.
 2. **Backward Elimination**: Removes predictors that lose significance when conditioned on others
 
 ## Documentation
@@ -158,11 +165,11 @@ The algorithm implements a two-phase approach:
 
 ### Local Documentation
 
-Build documentation locally:
+Build documentation locally from the repository root:
 ```bash
-cd docs/
-make html
-# Open docs/_build/html/index.html
+pip install -e ".[docs]"
+python -m sphinx -b html docs/source docs/build/html
+# Open docs/build/html/index.html
 ```
 
 ## Contributing

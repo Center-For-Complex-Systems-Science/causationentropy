@@ -26,6 +26,12 @@ The proposal stage first computes
 
    S_0 = \operatorname{InfoLasso}(C \rightarrow Y).
 
+The screened pathway explicitly uses marginal information weights for its
+initial proposal, independently of the standalone Information-LASSO
+conditioning default. This preserves the inexpensive proposal stage and
+the interpretation of the original screening benchmarks. Conditional
+information is used in the rescue and refinement stages.
+
 Candidates outside :math:`S_0` are then ranked by conditional mutual
 information
 

@@ -313,7 +313,13 @@ def test_discover_network_preserves_legacy_positional_arguments():
         "only_return_significant",
     ]
     assert list(inspect.signature(discovery.discover_network).parameters) == (
-        legacy + ["screen_retention"]
+        legacy
+        + [
+            "information_lasso_conditioning",
+            "information_lasso_conditioning_size",
+            "information_lasso_conditioning_repeats",
+            "screen_retention",
+        ]
     )
     data = np.random.default_rng(17).normal(size=(40, 3))
     positional = discovery.discover_network(
@@ -419,3 +425,20 @@ def test_reporting_mode_keeps_selected_edges_identical(method):
             attrs = {key: value for key, value in attrs.items() if key != "significant"}
             retained.add_edge(source, target, **attrs)
     assert nx.utils.graphs_equal(selected, retained)
+
+
+def test_screened_proposal_explicitly_preserves_marginal_mode(monkeypatch):
+    """Standalone defaults must not silently change screening."""
+    rng = np.random.default_rng(123)
+    X = rng.normal(size=(80, 5))
+    Y = X[:, [0]] + rng.normal(size=(80, 1))
+    history = rng.normal(size=(80, 1))
+    proposal = Mock(return_value=[0])
+    monkeypatch.setattr(discovery, "information_lasso_optimal_causation_entropy", proposal)
+    monkeypatch.setattr(discovery, "conditional_mutual_information", Mock(return_value=1.0))
+    monkeypatch.setattr(
+        discovery, "standard_optimal_causation_entropy", Mock(return_value=[0])
+    )
+    result = discovery.information_screened_optimal_causation_entropy(X, Y, history, rng)
+    assert result == [0]
+    assert proposal.call_args.kwargs["conditioning"] == "marginal"

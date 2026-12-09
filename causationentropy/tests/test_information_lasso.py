@@ -319,9 +319,7 @@ def test_information_lasso_empty_candidates_skips_estimation():
     rng = np.random.default_rng(1)
     X = np.empty((10, 0))
     Y = rng.normal(size=(10, 1))
-    with patch(
-        "causationentropy.core.discovery.conditional_mutual_information"
-    ) as cmi:
+    with patch("causationentropy.core.discovery.conditional_mutual_information") as cmi:
         assert information_lasso_optimal_causation_entropy(X, Y, rng) == []
     cmi.assert_not_called()
 
@@ -343,9 +341,7 @@ def test_information_lasso_invalid_gaussian_columns(invalid):
     Y = rng.normal(size=(40, 1))
     with np.errstate(invalid="ignore"):
         with pytest.raises(ValueError, match="singular joint covariance"):
-            information_lasso_optimal_causation_entropy(
-                X, Y, rng, conditioning="full"
-            )
+            information_lasso_optimal_causation_entropy(X, Y, rng, conditioning="full")
 
 
 def test_information_lasso_rejects_insufficient_cv_folds():

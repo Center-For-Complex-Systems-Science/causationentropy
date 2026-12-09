@@ -460,12 +460,8 @@ def test_screened_empty_candidates_skips_proposal_and_refinement(monkeypatch):
     monkeypatch.setattr(
         discovery, "information_lasso_optimal_causation_entropy", proposal
     )
-    monkeypatch.setattr(
-        discovery, "standard_optimal_causation_entropy", refinement
-    )
-    assert discovery.information_screened_optimal_causation_entropy(
-        X, Y, Z, rng
-    ) == []
+    monkeypatch.setattr(discovery, "standard_optimal_causation_entropy", refinement)
+    assert discovery.information_screened_optimal_causation_entropy(X, Y, Z, rng) == []
     proposal.assert_not_called()
     refinement.assert_not_called()
 
@@ -485,9 +481,7 @@ def test_screened_rescue_prefers_finite_scores(monkeypatch, invalid_score):
         Mock(side_effect=[invalid_score, 1.0, 2.0]),
     )
     refinement = Mock(return_value=[1])
-    monkeypatch.setattr(
-        discovery, "standard_optimal_causation_entropy", refinement
-    )
+    monkeypatch.setattr(discovery, "standard_optimal_causation_entropy", refinement)
     result = discovery.information_screened_optimal_causation_entropy(
         X, Y, Z, rng, retention=0.5
     )

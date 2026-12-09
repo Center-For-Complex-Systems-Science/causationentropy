@@ -448,3 +448,74 @@ def test_screened_proposal_explicitly_preserves_marginal_mode(monkeypatch):
     )
     assert result == [0]
     assert proposal.call_args.kwargs["conditioning"] == "marginal"
+
+
+def test_screened_empty_candidates_skips_proposal_and_refinement(monkeypatch):
+    rng = np.random.default_rng(23)
+    X = np.empty((40, 0))
+    Y = rng.normal(size=(40, 1))
+    Z = rng.normal(size=(40, 1))
+    proposal = Mock()
+    refinement = Mock()
+    monkeypatch.setattr(
+        discovery, "information_lasso_optimal_causation_entropy", proposal
+    )
+    monkeypatch.setattr(
+        discovery, "standard_optimal_causation_entropy", refinement
+    )
+    assert discovery.information_screened_optimal_causation_entropy(
+        X, Y, Z, rng
+    ) == []
+    proposal.assert_not_called()
+    refinement.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid_score", [np.nan, np.inf, -np.inf])
+def test_screened_rescue_prefers_finite_scores(monkeypatch, invalid_score):
+    rng = np.random.default_rng(24)
+    X = rng.normal(size=(40, 4))
+    Y = rng.normal(size=(40, 1))
+    Z = rng.normal(size=(40, 1))
+    monkeypatch.setattr(
+        discovery, "information_lasso_optimal_causation_entropy", Mock(return_value=[0])
+    )
+    monkeypatch.setattr(
+        discovery,
+        "conditional_mutual_information",
+        Mock(side_effect=[invalid_score, 1.0, 2.0]),
+    )
+    refinement = Mock(return_value=[1])
+    monkeypatch.setattr(
+        discovery, "standard_optimal_causation_entropy", refinement
+    )
+    result = discovery.information_screened_optimal_causation_entropy(
+        X, Y, Z, rng, retention=0.5
+    )
+    assert result == [3]
+    np.testing.assert_array_equal(refinement.call_args.args[0], X[:, [0, 3]])
+
+
+def test_screened_reporting_keeps_history_and_other_selected_predictor(monkeypatch):
+    data = np.random.default_rng(25).normal(size=(40, 3))
+    calls = []
+
+    def check_conditioning(x, y, z, method, metric, k, bandwidth):
+        target = next(i for i in range(3) if np.array_equal(y[:, 0], data[1:, i]))
+        external = [i for i in range(3) if i != target]
+        candidate = next(i for i in external if np.array_equal(x[:, 0], data[:-1, i]))
+        other = next(i for i in external if i != candidate)
+        np.testing.assert_array_equal(z, data[:-1, [target, other]])
+        calls.append((candidate, target))
+        return 0.5
+
+    monkeypatch.setattr(
+        discovery,
+        "information_screened_optimal_causation_entropy",
+        Mock(return_value=[0, 1]),
+    )
+    monkeypatch.setattr(discovery, "conditional_mutual_information", check_conditioning)
+    monkeypatch.setattr(discovery, "shuffle_test", Mock(return_value={"P_value": 0.01}))
+    graph = discovery.discover_network(
+        data, method="information_screened", max_lag=1, n_shuffles=19
+    )
+    assert len(calls) == graph.number_of_edges() == 6

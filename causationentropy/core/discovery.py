@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
 from scipy.stats import rankdata
-from sklearn.linear_model import Lasso, LassoLarsIC
+from sklearn.linear_model import Lasso, LassoCV, LassoLarsIC
 
 from causationentropy.core.information.conditional_mutual_information import (
     conditional_mutual_information,
@@ -37,6 +37,9 @@ def discover_network(
     n_jobs=-1,
     random_state: Union[int, np.random.Generator, None] = 42,
     only_return_significant: bool = True,
+    information_lasso_conditioning: str = "auto",
+    information_lasso_conditioning_size: int = 25,
+    information_lasso_conditioning_repeats: int = 3,
 ) -> nx.MultiDiGraph:
     r"""
     Infer a causal graph via Optimal Causation Entropy (oCSE).
@@ -108,7 +111,8 @@ def discover_network(
     n_jobs : int, default=-1
         Number of parallel jobs for computation. -1 uses all available processors.
     random_state : int, numpy.random.Generator, or None, default=42
-        Controls the permutation-test random stream. An integer seed is
+        Controls permutation tests and sampled Information-LASSO conditioning.
+        An integer seed is
         converted with ``numpy.random.default_rng`` and is reproducible across
         calls. The default of 42 preserves historical bit-reproducible
         behavior. Pass a different integer or ``None`` for independent
@@ -121,6 +125,14 @@ def discover_network(
         ``significant=False`` edge attribute. This is intended for small
         networks only (e.g. delay-analysis plots), since it runs a CMI +
         shuffle test for all ``n * max_lag`` candidates per target.
+    information_lasso_conditioning : str, default='auto'
+        Weight conditioning strategy for Information-LASSO only: 'auto',
+        'full', 'marginal', or 'sampled'. Auto uses full conditioning within the configured budget and
+        Gaussian sample-count limit; otherwise it samples conditioning sets.
+    information_lasso_conditioning_size : int, default=25
+        Maximum number of other lagged predictors in auto or sampled mode.
+    information_lasso_conditioning_repeats : int, default=3
+        Number of independently sampled sets per candidate. Uses random_state.
 
     Returns
     -------
@@ -269,7 +281,18 @@ def discover_network(
                 bandwidth,
             )
         if method == "information_lasso":
-            S = information_lasso_optimal_causation_entropy(X_lagged, Y, rng)
+            S = information_lasso_optimal_causation_entropy(
+                X_lagged,
+                Y,
+                rng,
+                information=information,
+                metric=metric,
+                k_means=k_means,
+                bandwidth=bandwidth,
+                conditioning=information_lasso_conditioning,
+                conditioning_size=information_lasso_conditioning_size,
+                conditioning_repeats=information_lasso_conditioning_repeats,
+            )
         if method == "lasso":
             S = lasso_optimal_causation_entropy(X_lagged, Y, rng)
         for s in S:
@@ -518,14 +541,49 @@ def alternative_optimal_causation_entropy(
 
 
 def information_lasso_optimal_causation_entropy(
-    X, Y, rng, criterion="bic", max_lambda=100, cross_val=10, information="gaussian"
+    X,
+    Y,
+    rng,
+    criterion="bic",
+    max_lambda=100,
+    cross_val=10,
+    information="gaussian",
+    metric="euclidean",
+    k_means=5,
+    bandwidth="silverman",
+    conditioning: str = "auto",
+    conditioning_size: int = 25,
+    conditioning_repeats: int = 3,
 ):
-    """
-    Execute information-theoretic variant of oCSE with LASSO regularization.
+    r"""
+    Select predictors with information-weighted LASSO.
 
-    This method combines information-theoretic causal discovery with LASSO regularization
-    to handle high-dimensional predictor spaces. The approach balances causal relationship
-    strength with model complexity.
+    With full conditioning, each candidate receives conditional mutual information
+    given all other lagged predictors (including target history when it
+    is not the candidate):
+
+    .. math::
+
+        w_j = \frac{I(X_j; Y \mid X_{-j})}{\sum_k I(X_k; Y \mid X_{-k})}.
+
+    Auto uses full conditioning when the number of other predictors is within
+    conditioning_size and the Gaussian sample count permits; otherwise it samples.
+    Marginal MI and sampled CMI are explicit alternatives. Sampled CMI
+    averages over independently drawn subsets of other predictors; it
+    is not generally equal to full CMI.
+
+    The weighted-LASSO objective is
+
+    .. math::
+
+        \min_{\boldsymbol{\beta}}
+        \frac{1}{2n}\|\mathbf{y}-\mathbf{X}\boldsymbol{\beta}\|_2^2
+        + \lambda \sum_j \frac{1}{w_j}|\beta_j|.
+
+    It is solved with the standard scikit-learn LASSO solvers by scaling
+    feature j by w_j. This is the usual reparameterization of a weighted
+    l1 penalty. Candidates with zero information weight receive an infinite
+    effective penalty and cannot enter the model.
 
     Parameters
     ----------
@@ -534,29 +592,182 @@ def information_lasso_optimal_causation_entropy(
     Y : array-like of shape (T, 1)
         Target variable column.
     rng : numpy.random.Generator
-        Random number generator.
+        Random number generator for reproducible sampled conditioning.
     criterion : str, default='bic'
-        Information criterion for model selection ('bic' or 'aic').
+        Information criterion used by LassoLarsIC when there are enough
+        samples relative to predictors.
     max_lambda : int, default=100
-        Maximum number of LASSO iterations.
+        Maximum solver iterations for LassoLarsIC. LassoCV uses at least 1000
+        iterations to avoid premature convergence in high dimensions.
     cross_val : int, default=10
-        Cross-validation folds (currently unused).
+        Number of cross-validation folds used by LassoCV in the
+        high-dimensional regime.
     information : str, default='gaussian'
-        Information measure estimator type.
+        Information estimator passed to conditional_mutual_information.
+    metric : str, default='euclidean'
+        Distance metric used by k-NN information estimators.
+    k_means : int, default=5
+        Number of neighbors used by k-NN information estimators.
+    bandwidth : str or float, default='silverman'
+        Bandwidth used by KDE information estimators.
+
+    conditioning : str, default='auto'
+        Full conditioning within conditioning_size and the Gaussian sample-count
+        limit; otherwise sampled conditioning. Explicit modes: 'full', 'marginal', 'sampled'.
+    conditioning_size : int, default=25
+        Maximum number of other predictors in auto or each sampled set.
+        Explicit full conditioning ignores this budget.
+    conditioning_repeats : int, default=3
+        Number of independent conditioning subsets per candidate.
 
     Returns
     -------
     S : list of int
-        Indices of selected predictor variables.
+        Indices of predictors with non-zero weighted-LASSO coefficients.
 
     Notes
     -----
-    This is a simplified implementation that delegates to LASSO. Future versions
-    will incorporate information-theoretic weighting into the regularization.
+    LassoLarsIC is used when the information criterion is identifiable from
+    the sample size. When predictors are at least as numerous as the available
+    samples, LassoCV uses the existing cross_val parameter to choose the
+    regularization strength instead of falling back to a fixed default penalty.
+    Ill-conditioned Gaussian conditioning emits a warning: accurate information
+    weights do not guarantee reliable sparse support under near collinearity.
     """
+    n_samples, n_features = X.shape
+    if conditioning not in ("auto", "full", "marginal", "sampled"):
+        raise ValueError("Unknown Information-LASSO conditioning strategy.")
+    for name, argument in (
+        ("conditioning_size", conditioning_size),
+        ("conditioning_repeats", conditioning_repeats),
+    ):
+        if (
+            isinstance(argument, (bool, np.bool_))
+            or not isinstance(argument, (int, np.integer))
+            or argument < 1
+        ):
+            raise ValueError(f"{name} must be a positive integer.")
 
-    # This is a simplified implementation - needs proper information-theoretic weighting
-    return lasso_optimal_causation_entropy(X, Y, rng, criterion, max_lambda, cross_val)
+    if n_features == 0:
+        return []
+
+    mode = conditioning
+    if mode == "auto":
+        exceeds_budget = n_features - 1 > conditioning_size
+        insufficient_samples = information == "gaussian" and n_samples <= n_features + 1
+        mode = "sampled" if exceeds_budget or insufficient_samples else "full"
+
+    size = min(conditioning_size, n_features - 1)
+    if information == "gaussian" and n_features > 1:
+        # Centering leaves at most n_samples - 1 independent dimensions.
+        # A joint covariance for scalar X_j, Y and Z requires |Z| + 2.
+        max_size = n_samples - 3
+        if mode == "full" and n_features - 1 > max_size:
+            raise ValueError(
+                "Full Gaussian CMI requires more samples than predictors "
+                "plus one; use sampled conditioning or more observations."
+            )
+        if mode == "sampled":
+            size = min(size, max_size)
+            if size < 1:
+                raise ValueError("Too few samples for nonempty Gaussian conditioning.")
+
+    if mode == "sampled":
+        rng = np.random.default_rng(rng)
+
+    def check_gaussian_rank(joint: np.ndarray):
+        """Reject an undefined Gaussian conditional covariance."""
+        centered = joint - np.mean(joint, axis=0)
+        scale = np.linalg.norm(centered, axis=0)
+        message = (
+            "Information-LASSO Gaussian conditioning has a singular "
+            "joint covariance; remove redundant predictors or use "
+            "smaller sampled conditioning sets."
+        )
+        if (
+            not np.isfinite(centered).all()
+            or not np.isfinite(scale).all()
+            or np.any(scale == 0)
+        ):
+            raise ValueError(message)
+        singular_values = np.linalg.svd(centered / scale, compute_uv=False)
+        eps = np.finfo(singular_values.dtype).eps
+        if (
+            singular_values.size < joint.shape[1]
+            or singular_values[-1] <= singular_values[0] * max(joint.shape) * eps
+        ):
+            raise ValueError(message)
+        if singular_values[-1] <= singular_values[0] * np.sqrt(eps):
+            warnings.warn(
+                "Information-LASSO Gaussian conditioning is ill-conditioned; "
+                "weighted-LASSO support may be unreliable even when Gaussian "
+                "CMI can be evaluated stably.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
+    if information == "gaussian" and mode == "full" and n_features > 1:
+        check_gaussian_rank(np.column_stack((X, Y)))
+
+    information_values = np.empty(n_features, dtype=float)
+    candidates = np.arange(n_features)
+    for j in candidates:
+        others = candidates[candidates != j]
+        if mode == "marginal" or others.size == 0:
+            sets = [None]
+        elif mode == "full" or size >= others.size:
+            sets = [others]
+        else:
+            sets = [
+                np.sort(rng.choice(others, size=size, replace=False))
+                for _ in range(conditioning_repeats)
+            ]
+
+        values = []
+        for indices in sets:
+            Z = None if indices is None else X[:, indices]
+            if information == "gaussian" and mode == "sampled" and Z is not None:
+                check_gaussian_rank(np.column_stack((X[:, [j]], Y, Z)))
+            value = conditional_mutual_information(
+                X[:, [j]],
+                Y,
+                Z,
+                method=information,
+                metric=metric,
+                k=k_means,
+                bandwidth=bandwidth,
+            )
+            if not np.isfinite(value):
+                raise ValueError(
+                    "Information-LASSO received a non-finite information weight "
+                    f"for predictor {j}."
+                )
+            values.append(max(0.0, value))
+        information_values[j] = np.mean(values)
+
+    total_information = information_values.sum()
+    if total_information <= 0:
+        return []
+
+    weights = information_values / total_information
+    X_weighted = X * weights.reshape(1, -1)
+
+    if X.shape[0] > n_features + 1:
+        model = LassoLarsIC(criterion=criterion, max_iter=max_lambda).fit(
+            X_weighted, Y.flatten()
+        )
+    else:
+        cv_folds = min(cross_val, X.shape[0])
+        if cv_folds < 2:
+            raise ValueError(
+                "Information-LASSO requires at least two samples for "
+                "high-dimensional cross-validation."
+            )
+        model = LassoCV(cv=cv_folds, max_iter=max(1000, max_lambda)).fit(
+            X_weighted, Y.flatten()
+        )
+
+    return np.flatnonzero(model.coef_ != 0).tolist()
 
 
 def lasso_optimal_causation_entropy(

@@ -17,6 +17,33 @@ from causationentropy.core.information.mutual_information import (
 )
 
 
+def _gaussian_cmi_qr(X, Y, Z):
+    """Evaluate the same full-rank Gaussian CMI without forming a Gram matrix."""
+    joint = np.column_stack((Z, X, Y)).astype(float, copy=False)
+    joint = joint - joint.mean(axis=0)
+    scales = np.linalg.norm(joint, axis=0)
+    if (
+        not np.isfinite(joint).all()
+        or not np.isfinite(scales).all()
+        or np.any(scales == 0)
+    ):
+        return None
+    joint = joint / scales
+    if joint.shape[0] <= joint.shape[1]:
+        return None
+    # R's trailing block describes X and Y residualized against Z.
+    r = np.linalg.qr(joint, mode="r")
+    if np.linalg.matrix_rank(r) < r.shape[1]:
+        return None
+    kz, kx = Z.shape[1], X.shape[1]
+    residual = r[kz:, kz:]
+    sx = np.linalg.svd(residual[:, :kx], compute_uv=False)
+    sy = np.linalg.svd(residual[:, kx:], compute_uv=False)
+    sxy = np.abs(np.diag(residual))
+    value = np.log(sx).sum() + np.log(sy).sum() - np.log(sxy).sum()
+    return max(0.0, float(value))
+
+
 def gaussian_conditional_mutual_information(X, Y, Z=None):
     r"""
     Compute conditional mutual information for multivariate Gaussian variables.
@@ -55,7 +82,8 @@ def gaussian_conditional_mutual_information(X, Y, Z=None):
     -----
     This implementation uses log-determinants of correlation matrices for
     numerical stability, employing the signed log-determinant function
-    to handle potential numerical issues.
+    to handle potential numerical issues. For ill-conditioned full-rank inputs,
+    a QR factorization of the original data evaluates the same Gaussian CMI.
 
     The Gaussian assumption implies that:
     - All conditional dependencies are captured by linear relationships
@@ -88,13 +116,37 @@ def gaussian_conditional_mutual_information(X, Y, Z=None):
 
     def _detcorr(indices):
         sub = corr_xyz[np.ix_(indices, indices)]
-        return np.linalg.slogdet(sub)[1]
+        return np.linalg.slogdet(sub)
 
-    SZ = _detcorr(idx_z)
-    SXZ = _detcorr(idx_xz)
-    SYZ = _detcorr(idx_yz)
-    SXYZ = _detcorr(idx_xyz)
+    sign_z, SZ = _detcorr(idx_z)
+    sign_xz, SXZ = _detcorr(idx_xz)
+    sign_yz, SYZ = _detcorr(idx_yz)
+    sign_xyz, SXYZ = _detcorr(idx_xyz)
 
+    # Match the existing Gaussian shuffle-cache fallback threshold. Near
+    # collinearity can erase residual information when a Gram matrix is formed.
+    # QR on the original centered data avoids squaring its condition number.
+    unstable = (
+        min(sign_z, sign_xz, sign_yz, sign_xyz) <= 0
+        or not np.isfinite([SZ, SXZ, SYZ, SXYZ]).all()
+    )
+    if not unstable and min(SZ, SXZ, SYZ, SXYZ) < -24:
+        # A large correlation matrix may have a small determinant even when
+        # well conditioned. Only use the more expensive QR path when the
+        # spectrum also indicates loss of numerical precision.
+        try:
+            eigenvalues = np.linalg.eigvalsh(corr_xyz)
+            unstable = eigenvalues[0] <= eigenvalues[-1] * np.sqrt(
+                np.finfo(corr_xyz.dtype).eps
+            )
+        except np.linalg.LinAlgError:
+            unstable = True
+    if unstable:
+        stable = _gaussian_cmi_qr(X, Y, Z)
+        if stable is not None:
+            return stable
+
+    # Preserve the original behavior for rank-deficient/undefined inputs.
     cmi = 0.5 * (SXZ + SYZ - SZ - SXYZ)
     return cmi
 

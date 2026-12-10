@@ -44,18 +44,17 @@ where:
 Information-Theoretic Weights
 =============================
 
-The weights :math:`w_j` are derived from conditional mutual information measures:
-
-Base Weights
------------
-
-For each potential predictor :math:`X_j^{(t-\tau)}`:
+With full conditioning, each candidate is scored conditional on every other
+lagged predictor, including target history when it is not itself the candidate.
+Writing :math:`X_{-j}` for those predictors,
 
 .. math::
 
-   w_{j,\tau} = \frac{I(X_j^{(t-\tau)}; X_i^{(t)} | \mathbf{Z}_i)}{\sum_{k,\tau'} I(X_k^{(t-\tau')}; X_i^{(t)} | \mathbf{Z}_i)}
+   w_j = \frac{I(X_j;Y\mid X_{-j})}{\sum_k I(X_k;Y\mid X_{-k})}.
 
-This normalizes the conditional mutual information values to create relative importance weights.
+Marginal weighting remains available explicitly. Sampled conditioning
+averages CMI over randomly selected subsets of the other predictors.
+This is an approximation strategy, not an identity for full CMI.
 
 Adaptive Weighting
 ------------------
@@ -174,6 +173,56 @@ Two-Stage Implementation
        # Select non-zero coefficients
        selected = np.where(np.abs(beta_original) > 1e-6)[0]
        return selected, beta_original
+
+Current Standalone Implementation
+---------------------------------
+
+The public ``method="information_lasso"`` pathway uses the two-stage
+weighted-LASSO approach. Set ``information_lasso_conditioning`` to select:
+
+- ``"auto"`` (default): full CMI when the number of other predictors is at
+  most the configured conditioning size and the Gaussian sample count permits;
+  otherwise use sampled CMI.
+- ``"full"``: explicitly condition on all other lagged predictors, ignoring the
+  size budget (Gaussian rank and sample-count checks still apply).
+- ``"marginal"``: use an empty conditioning set as in the earlier MI variant.
+- ``"sampled"``: average CMI over subsets of other lagged predictors.
+
+Auto and sampled modes use ``information_lasso_conditioning_size`` (default
+25) as a configurable conditioning-dimension budget and
+``information_lasso_conditioning_repeats`` (default 3) for sampled sets. For Gaussian
+estimation the set size is capped at the number of aligned observations
+minus three. These are configurable sampling parameters, not a measured
+runtime crossover or universal statistical optimum. Sampling is controlled by ``random_state``. Full Gaussian
+CMI rejects rank-deficient joint covariance. For ill-conditioned full-rank
+inputs, the Gaussian estimator can use a QR-based fallback, which evaluates
+the same conditional information without forming the Gram matrix. Numerical
+stability of the information score does not guarantee stable LASSO support:
+severely ill-conditioned Gaussian conditioning emits a runtime warning.
+High-dimensional nonparametric estimation can also reduce reliability. For
+example, users can explicitly request smaller sampled sets.
+
+Ordinary ``method="lasso"`` is unchanged and remains independent of
+Information-LASSO.
+
+The normalized information weights are then
+used as predictor-specific penalty weights. Equivalently, scaling column
+j of the design matrix by w_j lets the existing LASSO solvers optimize
+
+.. math::
+
+   \frac{1}{2n}\|\mathbf{y}-\mathbf{X}\boldsymbol{\beta}\|_2^2
+   + \lambda \sum_j \frac{1}{w_j}|\beta_j|.
+
+Candidates with zero information receive an infinite effective penalty and are
+not selected. When there are enough samples relative to predictors,
+LassoLarsIC selects the regularization strength using AIC or BIC. In the
+high-dimensional regime, LassoCV uses the existing cross_val parameter.
+
+The information estimator selected through discover_network (for example
+Gaussian, KDE, or k-NN) is also used to construct these weights. Iterative
+reweighting and the separate Information-LASSO screening plus exact oCSE
+refinement pathway are not part of this standalone implementation.
 
 Adaptive Implementation
 ----------------------

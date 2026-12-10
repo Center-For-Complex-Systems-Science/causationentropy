@@ -1156,24 +1156,22 @@ def _restricted_permutation(neighbors, rng):
     """Choose local donor indices while minimizing duplicate reuse."""
     n_samples = neighbors.shape[0]
     shuffled_neighbors = neighbors.copy()
-    for row in shuffled_neighbors:
-        rng.shuffle(row)
-    order = rng.permutation(n_samples)
-    permutation = np.empty(n_samples, dtype=np.int64)
+    # Permute each row independently, then visit samples in random order.
+    rng.permuted(shuffled_neighbors, axis=1, out=shuffled_neighbors)
+    order = rng.permutation(n_samples).tolist()
+    rows = shuffled_neighbors.tolist()
+    permutation = [0] * n_samples
     used = set()
     for sample_index in order:
-        candidates = shuffled_neighbors[sample_index]
-        chosen = None
+        candidates = rows[sample_index]
+        chosen = candidates[-1]
         for candidate in candidates:
-            candidate = int(candidate)
             if candidate not in used:
                 chosen = candidate
                 break
-        if chosen is None:
-            chosen = int(candidates[-1])
         permutation[sample_index] = chosen
         used.add(chosen)
-    return permutation
+    return np.asarray(permutation, dtype=np.int64)
 
 
 def _indeterminate_shuffle_result(observed_cmi, n_completed=0, exceedances=0):

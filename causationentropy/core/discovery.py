@@ -21,6 +21,11 @@ from causationentropy.core.information.conditional_mutual_information import (
 from causationentropy.core.information.gaussian_shuffle_cache import (
     GaussianShuffleCache,
 )
+from causationentropy.core.information.vine_copula import (
+    BivariateBSplineCopula,
+    vine_copula_optimal_causation_entropy,
+    vine_copula_shuffle_test,
+)
 
 
 def discover_network(
@@ -40,6 +45,10 @@ def discover_network(
     information_lasso_conditioning: str = "auto",
     information_lasso_conditioning_size: int = 25,
     information_lasso_conditioning_repeats: int = 3,
+    vine_n_internal: int = 5,
+    vine_deg: int = 3,
+    vine_lam: float = 1.5e-2,
+    vine_grid_size: int = 25,
 ) -> nx.MultiDiGraph:
     r"""
     Infer a causal graph via Optimal Causation Entropy (oCSE).
@@ -207,11 +216,26 @@ def discover_network(
 
     if method not in ["standard", "alternative", "information_lasso", "lasso"]:
         raise NotImplementedError(f"discover_network: method={method} not supported.")
-    supported_information_types = ["gaussian", "knn", "kde", "geometric_knn", "poisson"]
+    supported_information_types = [
+        "gaussian",
+        "knn",
+        "kde",
+        "geometric_knn",
+        "poisson",
+        "vine_copula",
+    ]
     if information not in supported_information_types:
         raise NotImplementedError(
             f"discover_network: information={information} not supported. "
             f"Supported types: {supported_information_types}"
+        )
+    vine_copula_template = None
+    if information == "vine_copula":
+        vine_copula_template = BivariateBSplineCopula(
+            n_internal=vine_n_internal,
+            deg=vine_deg,
+            lam=vine_lam,
+            grid_size=vine_grid_size,
         )
 
     # Convert DataFrame to ndarray while keeping column labels
@@ -254,32 +278,60 @@ def discover_network(
             for tau in range(1, max_lag + 1):
                 Z_init.append(series[max_lag - tau : T - tau, i])  # lagged Y_i
             Z_init = np.column_stack(Z_init)  # shape: (T - max_lag, max_lag)
-            S = standard_optimal_causation_entropy(
-                X_lagged,
-                Y,
-                Z_init,
-                rng,
-                alpha_forward,
-                alpha_backward,
-                n_shuffles,
-                information,
-                metric,
-                k_means,
-                bandwidth,
-            )
+            if information == "vine_copula":
+                ext_ids = [
+                    idx for idx, (src, _lag) in enumerate(feature_names) if src != i
+                ]
+                local_S = vine_copula_optimal_causation_entropy(
+                    X_lagged[:, ext_ids],
+                    Y,
+                    Z_init,
+                    rng,
+                    alpha_forward=alpha_forward,
+                    alpha_backward=alpha_backward,
+                    n_shuffles=n_shuffles,
+                    cop_template=vine_copula_template,
+                )
+                S = [ext_ids[idx] for idx in local_S]
+            else:
+                S = standard_optimal_causation_entropy(
+                    X_lagged,
+                    Y,
+                    Z_init,
+                    rng,
+                    alpha_forward,
+                    alpha_backward,
+                    n_shuffles,
+                    information,
+                    metric,
+                    k_means,
+                    bandwidth,
+                )
         if method == "alternative":
-            S = alternative_optimal_causation_entropy(
-                X_lagged,
-                Y,
-                rng,
-                alpha_forward,
-                alpha_backward,
-                n_shuffles,
-                information,
-                metric,
-                k_means,
-                bandwidth,
-            )
+            if information == "vine_copula":
+                S = vine_copula_optimal_causation_entropy(
+                    X_lagged,
+                    Y,
+                    None,
+                    rng,
+                    alpha_forward=alpha_forward,
+                    alpha_backward=alpha_backward,
+                    n_shuffles=n_shuffles,
+                    cop_template=vine_copula_template,
+                )
+            else:
+                S = alternative_optimal_causation_entropy(
+                    X_lagged,
+                    Y,
+                    rng,
+                    alpha_forward,
+                    alpha_backward,
+                    n_shuffles,
+                    information,
+                    metric,
+                    k_means,
+                    bandwidth,
+                )
         if method == "information_lasso":
             S = information_lasso_optimal_causation_entropy(
                 X_lagged,
@@ -1203,6 +1255,10 @@ def shuffle_test(
     bandwidth="silverman",
     early_stop=False,
     shuffle_neighbors=5,
+    vine_n_internal=5,
+    vine_deg=3,
+    vine_lam=1.5e-2,
+    vine_grid_size=25,
 ):
     r"""Test conditional mutual information with permutation surrogates.
 
@@ -1313,6 +1369,22 @@ def shuffle_test(
         )
     if not np.isfinite(observed_cmi):
         return _indeterminate_shuffle_result(observed_cmi)
+
+    if information == "vine_copula":
+        return vine_copula_shuffle_test(
+            X,
+            Y,
+            Z,
+            observed_cmi=None,
+            alpha=alpha,
+            n_shuffles=n_shuffles,
+            rng=rng,
+            early_stop=early_stop,
+            n_internal=vine_n_internal,
+            deg=vine_deg,
+            lam=vine_lam,
+            grid_size=vine_grid_size,
+        )
 
     rng = np.random.default_rng(rng)
     null_cmi = np.empty(n_shuffles)

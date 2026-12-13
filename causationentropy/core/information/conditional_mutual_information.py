@@ -8,6 +8,9 @@ from causationentropy.core.information.entropy import (
     poisson_entropy,
     poisson_joint_entropy,
 )
+from causationentropy.core.information.vine_copula import (
+    vine_copula_conditional_mutual_information,
+)
 from causationentropy.core.information.mutual_information import (
     _add_tie_breaking_noise,
     gaussian_mutual_information,
@@ -464,6 +467,11 @@ def conditional_mutual_information(
     k=6,
     bandwidth="silverman",
     kernel="gaussian",
+    vine_n_internal=5,
+    vine_deg=3,
+    vine_lam=1.5e-2,
+    vine_grid_size=25,
+    vine_order_by_tau=True,
 ):
     """
     Compute conditional mutual information using specified estimation method.
@@ -579,6 +587,18 @@ def conditional_mutual_information(
     elif method == "poisson":
         cmi = poisson_conditional_mutual_information(X, Y, Z)
 
+    elif method == "vine_copula":
+        cmi = vine_copula_conditional_mutual_information(
+            X,
+            Y,
+            Z,
+            n_internal=vine_n_internal,
+            deg=vine_deg,
+            lam=vine_lam,
+            grid_size=vine_grid_size,
+            order_by_tau=vine_order_by_tau,
+        )
+
     else:
         supported_methods = [
             "gaussian",
@@ -587,6 +607,7 @@ def conditional_mutual_information(
             "knn",
             "geometric_knn",
             "poisson",
+            "vine_copula",
         ]
         raise ValueError(
             f"Method '{method}' unavailable. Supported methods: {supported_methods}"

@@ -5,6 +5,7 @@ version = 1.1.0
 """
 
 import copy
+import math
 import warnings
 from typing import Dict, Tuple, Union
 
@@ -12,11 +13,12 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
-from scipy.stats import rankdata
+from scipy.stats import norm, rankdata
 from sklearn.linear_model import Lasso, LassoCV, LassoLarsIC
 
 from causationentropy.core.information.conditional_mutual_information import (
     conditional_mutual_information,
+    gaussian_conditional_mutual_information,
 )
 from causationentropy.core.information.gaussian_shuffle_cache import (
     GaussianShuffleCache,
@@ -40,6 +42,11 @@ def discover_network(
     information_lasso_conditioning: str = "auto",
     information_lasso_conditioning_size: int = 25,
     information_lasso_conditioning_repeats: int = 3,
+    screen_retention: Union[float, None] = None,
+    screen_mode: str = "auto",
+    screen_shadow_quantile: float = 0.85,
+    screen_n_shadows: int = 25,
+    screen_early_stop: bool = True,
 ) -> nx.MultiDiGraph:
     r"""
     Infer a causal graph via Optimal Causation Entropy (oCSE).
@@ -84,6 +91,9 @@ def discover_network(
         - 'standard': Uses initial conditioning set of lagged target variables
         - 'alternative': No initial conditioning set
         - 'information_lasso': Information-theoretic variant with LASSO regularization
+        - 'information_screened': Shadow-calibrated adaptive screening with conditional
+          rescue (and multi-fidelity nonlinear screening for nonparametric estimators)
+          followed by restricted standard oCSE refinement
         - 'lasso': Pure LASSO-based selection
     information : str, default='gaussian'
         Information measure estimator type. Options:
@@ -133,6 +143,26 @@ def discover_network(
         Maximum number of other lagged predictors in auto or sampled mode.
     information_lasso_conditioning_repeats : int, default=3
         Number of independently sampled sets per candidate. Uses random_state.
+    screen_retention : float or None, default=None
+        Candidate retention control for ``method='information_screened'`` only.
+        When ``None`` (default), uses shadow-calibrated adaptive noise-floor
+        screening (retaining candidates above the null floor, capped at 40%).
+        When a float in ``(0, 1]``, uses that explicit soft target fraction of
+        external lagged candidates. Appended to preserve positional calls.
+    screen_mode : str, default='auto'
+        Screening estimator mode for ``method='information_screened'``:
+        ``'auto'`` uses exact screening for ``information='gaussian'`` and fast
+        multi-fidelity normal-score polynomial screening for nonparametric
+        estimators; ``'exact'`` always screens with ``information``;
+        ``'multifidelity'`` always uses the normal-score polynomial basis.
+    screen_shadow_quantile : float, default=0.85
+        Upper quantile of circular-shifted shadow scores defining the adaptive
+        noise floor when ``screen_retention=None``. Must lie in ``(0, 1)``.
+    screen_n_shadows : int, default=25
+        Number of shadow surrogates used to calibrate the adaptive noise floor.
+    screen_early_stop : bool, default=True
+        Enable futility early stopping in ``shuffle_test`` during the restricted
+        oCSE refinement phase of ``method='information_screened'``.
 
     Returns
     -------
@@ -205,7 +235,13 @@ def discover_network(
     """
     rng = np.random.default_rng(random_state)
 
-    if method not in ["standard", "alternative", "information_lasso", "lasso"]:
+    if method not in [
+        "standard",
+        "alternative",
+        "information_lasso",
+        "information_screened",
+        "lasso",
+    ]:
         raise NotImplementedError(f"discover_network: method={method} not supported.")
     supported_information_types = ["gaussian", "knn", "kde", "geometric_knn", "poisson"]
     if information not in supported_information_types:
@@ -249,6 +285,8 @@ def discover_network(
         print(f"Estimating edges for node {i} ({var_names[i]})")
 
         Y = Y_all[:, [i]]  # shape: (T - max_lag, 1)
+        output_base = None
+        report_candidate_ids = None
         if method == "standard":
             Z_init = []
             for tau in range(1, max_lag + 1):
@@ -293,6 +331,34 @@ def discover_network(
                 conditioning_size=information_lasso_conditioning_size,
                 conditioning_repeats=information_lasso_conditioning_repeats,
             )
+        if method == "information_screened":
+            Z_init = np.column_stack(
+                [series[max_lag - tau : T - tau, i] for tau in range(1, max_lag + 1)]
+            )
+            candidate_ids = [
+                idx for idx, (source, _lag) in enumerate(feature_names) if source != i
+            ]
+            screened_local = information_screened_optimal_causation_entropy(
+                X_lagged[:, candidate_ids],
+                Y,
+                Z_init,
+                rng,
+                retention=screen_retention,
+                alpha_forward=alpha_forward,
+                alpha_backward=alpha_backward,
+                n_shuffles=n_shuffles,
+                information=information,
+                metric=metric,
+                k_means=k_means,
+                bandwidth=bandwidth,
+                screen_mode=screen_mode,
+                shadow_quantile=screen_shadow_quantile,
+                n_shadows=screen_n_shadows,
+                early_stop=screen_early_stop,
+            )
+            S = [candidate_ids[int(local_idx)] for local_idx in screened_local]
+            output_base = Z_init
+            report_candidate_ids = candidate_ids
         if method == "lasso":
             S = lasso_optimal_causation_entropy(X_lagged, Y, rng)
         for s in S:
@@ -302,9 +368,17 @@ def discover_network(
             X_predictor = X_lagged[:, [s]]  # predictor at this lag
             Y_target = Y  # target variable
 
-            # Conditioning set: all other selected predictors for this target
+            # Conditioning set: all other selected predictors for this target.
+            # Screened oCSE preserves the target-history baseline used during
+            # forward/backward refinement; legacy methods keep their semantics.
             other_selected = [idx for idx in S if idx != s]
-            Z_cond = X_lagged[:, other_selected] if other_selected else None
+            Z_selected = X_lagged[:, other_selected] if other_selected else None
+            if output_base is None:
+                Z_cond = Z_selected
+            elif Z_selected is None:
+                Z_cond = output_base
+            else:
+                Z_cond = np.hstack((output_base, Z_selected))
 
             # Compute conditional mutual information
             cmi = conditional_mutual_information(
@@ -350,25 +424,36 @@ def discover_network(
                     significant=True,
                 )
 
-        selected_sets.append((i, Y, list(S)))
+        selected_sets.append((i, Y, list(S), output_base, report_candidate_ids))
 
     # Report the remaining candidates only after every target is done, so the
     # extra shuffle tests below don't change the random stream used by the
     # forward/backward selection of later targets.
     if not only_return_significant:
-        for i, Y, S in selected_sets:
+        for i, Y, S, output_base, report_candidate_ids in selected_sets:
             # Report every tested candidate, including insignificant links,
             # so delay-analysis plots can show CMI versus lag. Conditioning
             # matches the significant edges above (selected set, minus the
             # candidate itself when it is selected).
             selected = set(S)
             n_features = len(feature_names)
-            for cand in range(n_features):
+            candidates_to_report = (
+                report_candidate_ids
+                if report_candidate_ids is not None
+                else range(n_features)
+            )
+            for cand in candidates_to_report:
                 if cand in selected:
                     continue
                 src_var, src_lag = feature_names[cand]
                 X_predictor = X_lagged[:, [cand]]
-                Z_cond = X_lagged[:, S] if S else None
+                Z_selected = X_lagged[:, S] if S else None
+                if output_base is None:
+                    Z_cond = Z_selected
+                elif Z_selected is None:
+                    Z_cond = output_base
+                else:
+                    Z_cond = np.hstack((output_base, Z_selected))
 
                 cmi = conditional_mutual_information(
                     X_predictor,
@@ -418,6 +503,9 @@ def standard_optimal_causation_entropy(
     metric="euclidean",
     k_means=5,
     bandwidth="silverman",
+    *,
+    preserve_history=False,
+    early_stop=False,
 ):
     r"""
     Execute the standard optimal Causation Entropy algorithm with initial conditioning set.
@@ -459,7 +547,17 @@ def standard_optimal_causation_entropy(
     """
 
     forward_pass = standard_forward(
-        X, Y, Z_init, rng, alpha1, n_shuffles, information, metric, k_means, bandwidth
+        X,
+        Y,
+        Z_init,
+        rng,
+        alpha1,
+        n_shuffles,
+        information,
+        metric,
+        k_means,
+        bandwidth,
+        early_stop=early_stop,
     )
 
     S = backward(
@@ -473,6 +571,8 @@ def standard_optimal_causation_entropy(
         metric,
         k_means,
         bandwidth,
+        Z_init=Z_init if preserve_history else None,
+        early_stop=early_stop,
     )
 
     return S
@@ -770,6 +870,276 @@ def information_lasso_optimal_causation_entropy(
     return np.flatnonzero(model.coef_ != 0).tolist()
 
 
+def _normal_score_polynomial_basis(A: np.ndarray) -> np.ndarray:
+    """Map each column to standardized normal-score Hermite basis [z, z^2-1, z^3-3z]."""
+    arr = np.asarray(A, dtype=float)
+    if arr.ndim == 1:
+        arr = arr.reshape(-1, 1)
+    n_samples, n_cols = arr.shape
+    cols = []
+    for j in range(n_cols):
+        col = arr[:, j]
+        if not np.all(np.isfinite(col)) or np.ptp(col) == 0.0:
+            cols.append(np.zeros(n_samples, dtype=float))
+            continue
+        u = rankdata(col, method="average") / (n_samples + 1.0)
+        z = norm.ppf(np.clip(u, 1e-6, 1.0 - 1e-6))
+        cols.extend([z, z**2 - 1.0, z**3 - 3.0 * z])
+    return np.column_stack(cols) if cols else np.zeros((n_samples, 1), dtype=float)
+
+
+def _circular_shadow(arr: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Create a temporal-dependence-preserving shadow copy by circular shift."""
+    n_samples = arr.shape[0]
+    min_shift = max(1, min(max(10, n_samples // 10), n_samples // 2))
+    if n_samples - min_shift <= min_shift:
+        return arr[rng.permutation(n_samples)]
+    shift = int(rng.integers(min_shift, n_samples - min_shift))
+    return np.roll(arr, shift, axis=0)
+
+
+def _shadow_noise_floor(
+    candidate_reps,
+    Y_rep,
+    Z_rep,
+    rng: np.random.Generator,
+    n_shadows: int,
+    shadow_quantile: float,
+    score_fn,
+) -> float:
+    """Calibrate an empirical conditional-independence noise floor using shadow copies."""
+    n_candidates = len(candidate_reps)
+    shadow_scores = np.empty(n_shadows, dtype=float)
+    for m in range(n_shadows):
+        col_idx = int(rng.integers(0, n_candidates))
+        x_shadow = _circular_shadow(candidate_reps[col_idx], rng)
+        val = score_fn(x_shadow, Y_rep, Z_rep)
+        shadow_scores[m] = float(val) if np.isfinite(val) else 0.0
+    return float(np.quantile(shadow_scores, shadow_quantile))
+
+
+def information_screened_optimal_causation_entropy(
+    X,
+    Y,
+    Z_init,
+    rng,
+    retention=None,
+    alpha_forward=0.05,
+    alpha_backward=0.05,
+    n_shuffles=200,
+    information="gaussian",
+    metric="euclidean",
+    k_means=5,
+    bandwidth="silverman",
+    screen_mode="auto",
+    shadow_quantile=0.85,
+    n_shadows=25,
+    early_stop=True,
+    min_rescue=2,
+    max_adaptive_retention=0.40,
+):
+    r"""Screen with information-guided proposal and conditional rescue, then refine.
+
+    ``X`` contains only external candidate predictors for one target. Target
+    history is supplied separately through ``Z_init`` and is preserved in both
+    conditional rescue and restricted oCSE refinement.
+
+    When ``retention is None`` (default), candidate selection uses a
+    shadow-calibrated adaptive noise floor (retaining candidates exceeding the
+    ``shadow_quantile`` of circular-shifted shadow scores, bounded by
+    ``min_rescue`` and ``max_adaptive_retention``). When ``retention`` is a
+    float in ``(0, 1]``, an explicit soft retention target is used.
+
+    When ``screen_mode='auto'``, ``information='gaussian'`` uses exact Gaussian
+    Information-LASSO plus conditional Gaussian rescue, whereas nonparametric
+    estimators (``'knn'``, ``'kde'``, ``'geometric_knn'``, ``'poisson'``) use
+    fast multi-fidelity normal-score polynomial screening before exact
+    nonparametric oCSE refinement.
+    """
+    if retention is not None and not 0 < retention <= 1:
+        raise ValueError("retention must be None or in (0, 1].")
+    if screen_mode not in ("auto", "exact", "multifidelity"):
+        raise ValueError("screen_mode must be 'auto', 'exact', or 'multifidelity'.")
+    if not 0 < shadow_quantile < 1:
+        raise ValueError("shadow_quantile must be in (0, 1).")
+    if (
+        isinstance(n_shadows, (bool, np.bool_))
+        or not isinstance(n_shadows, (int, np.integer))
+        or n_shadows < 1
+    ):
+        raise ValueError("n_shadows must be a positive integer.")
+    if (
+        isinstance(min_rescue, (bool, np.bool_))
+        or not isinstance(min_rescue, (int, np.integer))
+        or min_rescue < 1
+    ):
+        raise ValueError("min_rescue must be a positive integer.")
+    if not 0 < max_adaptive_retention <= 1:
+        raise ValueError("max_adaptive_retention must be in (0, 1].")
+
+    n_features = X.shape[1]
+    if n_features == 0:
+        return []
+
+    rng = np.random.default_rng(rng)
+    use_multifidelity = (
+        screen_mode == "multifidelity"
+        or (screen_mode == "auto" and information != "gaussian")
+    )
+
+    if use_multifidelity:
+        phi_Y = _normal_score_polynomial_basis(Y)
+        phi_Z0 = (
+            _normal_score_polynomial_basis(Z_init) if Z_init is not None else None
+        )
+        phi_X = [_normal_score_polynomial_basis(X[:, [j]]) for j in range(n_features)]
+
+        def _mf_score(x_rep, y_rep, z_rep):
+            val = gaussian_conditional_mutual_information(x_rep, y_rep, z_rep)
+            return float(val) if np.isfinite(val) else -np.inf
+
+        stage1_scored = [
+            (_mf_score(phi_X[j], phi_Y, phi_Z0), j) for j in range(n_features)
+        ]
+        stage1_scored.sort(key=lambda item: (-item[0], item[1]))
+        floor1 = _shadow_noise_floor(
+            phi_X, phi_Y, phi_Z0, rng, n_shadows, shadow_quantile, _mf_score
+        )
+        max_proposal = min(5, n_features)
+        endpoint = [j for sc, j in stage1_scored if sc >= floor1][:max_proposal]
+        selected = set(endpoint)
+
+        remaining = [j for j in range(n_features) if j not in selected]
+        if remaining:
+            if endpoint:
+                z_parts = ([phi_Z0] if phi_Z0 is not None else []) + [
+                    phi_X[j] for j in endpoint
+                ]
+                phi_Z_rescue = np.hstack(z_parts)
+            else:
+                phi_Z_rescue = phi_Z0
+
+            scored = [
+                (_mf_score(phi_X[j], phi_Y, phi_Z_rescue), j) for j in remaining
+            ]
+            scored.sort(key=lambda item: (-item[0], item[1]))
+
+            if retention is not None:
+                target_size = int(math.ceil(retention * n_features))
+                if len(selected) < n_features:
+                    target_size = max(target_size, len(selected) + 1)
+                target_size = min(n_features, target_size)
+                n_add = max(0, target_size - len(selected))
+                selected.update(j for _sc, j in scored[:n_add])
+            else:
+                floor2 = _shadow_noise_floor(
+                    phi_X,
+                    phi_Y,
+                    phi_Z_rescue,
+                    rng,
+                    n_shadows,
+                    shadow_quantile,
+                    _mf_score,
+                )
+                max_cap = min(
+                    n_features,
+                    max(
+                        len(selected) + min_rescue,
+                        int(math.ceil(max_adaptive_retention * n_features)),
+                    ),
+                )
+                max_add = max(0, max_cap - len(selected))
+                above = [j for sc, j in scored if sc >= floor2]
+                if len(above) < min_rescue:
+                    chosen = [j for _sc, j in scored[: min(min_rescue, len(scored))]]
+                else:
+                    chosen = above[:max_add]
+                selected.update(chosen)
+    else:
+        endpoint = information_lasso_optimal_causation_entropy(
+            X,
+            Y,
+            rng,
+            information=information,
+            metric=metric,
+            k_means=k_means,
+            bandwidth=bandwidth,
+            conditioning="marginal",
+        )
+        endpoint = [int(j) for j in endpoint]
+        selected = set(endpoint)
+
+        remaining = [j for j in range(n_features) if j not in selected]
+        if remaining:
+            Z_rescue = np.hstack((Z_init, X[:, endpoint])) if endpoint else Z_init
+
+            def _exact_score(x_rep, y_rep, z_rep):
+                val = conditional_mutual_information(
+                    x_rep,
+                    y_rep,
+                    z_rep,
+                    method=information,
+                    metric=metric,
+                    k=k_means,
+                    bandwidth=bandwidth,
+                )
+                return float(val) if np.isfinite(val) else -np.inf
+
+            scored = [(_exact_score(X[:, [j]], Y, Z_rescue), j) for j in remaining]
+            scored.sort(key=lambda item: (-item[0], item[1]))
+
+            if retention is not None:
+                target_size = int(math.ceil(retention * n_features))
+                if len(selected) < n_features:
+                    target_size = max(target_size, len(selected) + 1)
+                target_size = min(n_features, target_size)
+                n_add = max(0, target_size - len(selected))
+                selected.update(j for _sc, j in scored[:n_add])
+            else:
+                col_reps = [X[:, [j]] for j in range(n_features)]
+                floor2 = _shadow_noise_floor(
+                    col_reps,
+                    Y,
+                    Z_rescue,
+                    rng,
+                    n_shadows,
+                    shadow_quantile,
+                    _exact_score,
+                )
+                max_cap = min(
+                    n_features,
+                    max(
+                        len(selected) + min_rescue,
+                        int(math.ceil(max_adaptive_retention * n_features)),
+                    ),
+                )
+                max_add = max(0, max_cap - len(selected))
+                above = [j for sc, j in scored if sc >= floor2]
+                if len(above) < min_rescue:
+                    chosen = [j for _sc, j in scored[: min(min_rescue, len(scored))]]
+                else:
+                    chosen = above[:max_add]
+                selected.update(chosen)
+
+    screened = sorted(selected)
+    refined_local = standard_optimal_causation_entropy(
+        X[:, screened],
+        Y,
+        Z_init,
+        rng,
+        alpha1=alpha_forward,
+        alpha2=alpha_backward,
+        n_shuffles=n_shuffles,
+        information=information,
+        metric=metric,
+        k_means=k_means,
+        bandwidth=bandwidth,
+        preserve_history=True,
+        early_stop=early_stop,
+    )
+    return [screened[int(local_idx)] for local_idx in refined_local]
+
+
 def lasso_optimal_causation_entropy(
     X, Y, rng, criterion="bic", max_lambda=100, cross_val=10
 ):
@@ -939,6 +1309,7 @@ def standard_forward(
     metric="euclidean",
     k_means=5,
     bandwidth="silverman",
+    early_stop=False,
 ):
     r"""
     Standard forward selection phase of oCSE with initial conditioning set.
@@ -1024,6 +1395,7 @@ def standard_forward(
             metric=metric,
             k_means=k_means,
             bandwidth=bandwidth,
+            early_stop=early_stop,
         )["Pass"]
 
         if not passed:
@@ -1049,6 +1421,8 @@ def backward(
     metric="euclidean",
     k_means=5,
     bandwidth="silverman",
+    Z_init=None,
+    early_stop=False,
 ):
     r"""
     Backward elimination phase of optimal Causation Entropy.
@@ -1102,8 +1476,14 @@ def backward(
     S = copy.deepcopy(S_init)  # working copy
 
     for j in rng.permutation(S_init):
-        # conditioning set Z = S \ {j}
-        Z = X_full[:, [k for k in S if k != j]] if len(S) > 1 else None
+        other_ids = [k for k in S if k != j]
+        Z_selected = X_full[:, other_ids] if other_ids else None
+        if Z_init is None:
+            Z = Z_selected
+        elif Z_selected is None:
+            Z = Z_init
+        else:
+            Z = np.hstack((Z_init, Z_selected))
 
         Xj = X_full[:, [j]]
         cmij = conditional_mutual_information(
@@ -1122,6 +1502,7 @@ def backward(
             metric=metric,
             k_means=k_means,
             bandwidth=bandwidth,
+            early_stop=early_stop,
         )["Pass"]
         if not passed:
             S.remove(j)  # prune j

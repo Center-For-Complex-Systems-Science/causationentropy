@@ -106,9 +106,13 @@ def test_validation_errors():
     with pytest.raises(ValueError, match="retention"):
         information_screened_optimal_causation_entropy(X, Y, Z, rng, retention=1.5)
     with pytest.raises(ValueError, match="screen_mode"):
-        information_screened_optimal_causation_entropy(X, Y, Z, rng, screen_mode="invalid")
+        information_screened_optimal_causation_entropy(
+            X, Y, Z, rng, screen_mode="invalid"
+        )
     with pytest.raises(ValueError, match="shadow_quantile"):
-        information_screened_optimal_causation_entropy(X, Y, Z, rng, shadow_quantile=1.0)
+        information_screened_optimal_causation_entropy(
+            X, Y, Z, rng, shadow_quantile=1.0
+        )
     with pytest.raises(ValueError, match="n_shadows"):
         information_screened_optimal_causation_entropy(X, Y, Z, rng, n_shadows=0)
     with pytest.raises(ValueError, match="min_rescue"):

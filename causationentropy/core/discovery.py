@@ -982,16 +982,13 @@ def information_screened_optimal_causation_entropy(
         return []
 
     rng = np.random.default_rng(rng)
-    use_multifidelity = (
-        screen_mode == "multifidelity"
-        or (screen_mode == "auto" and information != "gaussian")
+    use_multifidelity = screen_mode == "multifidelity" or (
+        screen_mode == "auto" and information != "gaussian"
     )
 
     if use_multifidelity:
         phi_Y = _normal_score_polynomial_basis(Y)
-        phi_Z0 = (
-            _normal_score_polynomial_basis(Z_init) if Z_init is not None else None
-        )
+        phi_Z0 = _normal_score_polynomial_basis(Z_init) if Z_init is not None else None
         phi_X = [_normal_score_polynomial_basis(X[:, [j]]) for j in range(n_features)]
 
         def _mf_score(x_rep, y_rep, z_rep):
@@ -1019,9 +1016,7 @@ def information_screened_optimal_causation_entropy(
             else:
                 phi_Z_rescue = phi_Z0
 
-            scored = [
-                (_mf_score(phi_X[j], phi_Y, phi_Z_rescue), j) for j in remaining
-            ]
+            scored = [(_mf_score(phi_X[j], phi_Y, phi_Z_rescue), j) for j in remaining]
             scored.sort(key=lambda item: (-item[0], item[1]))
 
             if retention is not None:

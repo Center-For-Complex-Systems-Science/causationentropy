@@ -8,15 +8,15 @@ from causationentropy.core.information.entropy import (
     poisson_entropy,
     poisson_joint_entropy,
 )
-from causationentropy.core.information.vine_copula import (
-    vine_copula_conditional_mutual_information,
-)
 from causationentropy.core.information.mutual_information import (
     _add_tie_breaking_noise,
     gaussian_mutual_information,
     geometric_knn_mutual_information,
     kde_mutual_information,
     knn_mutual_information,
+)
+from causationentropy.core.information.vine_copula import (
+    vine_copula_conditional_mutual_information,
 )
 
 

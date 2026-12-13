@@ -84,10 +84,26 @@ def test_vine_copula_shuffle_test_and_early_stop():
     Y_ind = 0.5 * Z + 0.5 * rng.standard_normal((T, 1))
 
     res_dep = shuffle_test(
-        X, Y_dep, Z, 0.1, alpha=0.05, n_shuffles=60, rng=10, information="vine_copula", early_stop=True
+        X,
+        Y_dep,
+        Z,
+        0.1,
+        alpha=0.05,
+        n_shuffles=60,
+        rng=10,
+        information="vine_copula",
+        early_stop=True,
     )
     res_ind = shuffle_test(
-        X, Y_ind, Z, 0.1, alpha=0.05, n_shuffles=60, rng=10, information="vine_copula", early_stop=True
+        X,
+        Y_ind,
+        Z,
+        0.1,
+        alpha=0.05,
+        n_shuffles=60,
+        rng=10,
+        information="vine_copula",
+        early_stop=True,
     )
     assert res_dep["Pass"] is True
     assert res_ind["Pass"] is False

@@ -37,7 +37,10 @@ def to_pseudo_observations(x):
         if n == 0:
             return arr.copy()
         return np.column_stack(
-            [rankdata(arr[:, j], method="average") / (n + 1.0) for j in range(arr.shape[1])]
+            [
+                rankdata(arr[:, j], method="average") / (n + 1.0)
+                for j in range(arr.shape[1])
+            ]
         )
     raise ValueError("Input must be 1D or 2D.")
 
@@ -187,9 +190,7 @@ class BivariateBSplineCopula:
                 mu.fill(0.0)
                 if idx.size > 0:
                     try:
-                        mu[idx] = np.linalg.solve(
-                            self._M[np.ix_(idx, idx)], -d[idx]
-                        )
+                        mu[idx] = np.linalg.solve(self._M[np.ix_(idx, idx)], -d[idx])
                     except np.linalg.LinAlgError:
                         break
                 r = self._M @ mu + d
@@ -401,11 +402,15 @@ def vine_copula_conditional_mutual_information(
     y_arr = np.asarray(Y, dtype=float)
     if x_arr.ndim == 2:
         if x_arr.shape[1] != 1:
-            raise ValueError("vine_copula estimator currently requires 1D X (shape (T, 1)).")
+            raise ValueError(
+                "vine_copula estimator currently requires 1D X (shape (T, 1))."
+            )
         x_arr = x_arr[:, 0]
     if y_arr.ndim == 2:
         if y_arr.shape[1] != 1:
-            raise ValueError("vine_copula estimator currently requires 1D Y (shape (T, 1)).")
+            raise ValueError(
+                "vine_copula estimator currently requires 1D Y (shape (T, 1))."
+            )
         y_arr = y_arr[:, 0]
 
     u_x = to_pseudo_observations(x_arr)
@@ -496,7 +501,9 @@ def vine_copula_shuffle_test(
             if z_arr.ndim == 1:
                 z_arr = z_arr.reshape(-1, 1)
             if z_arr.shape[1] > 0:
-                U_z = [to_pseudo_observations(z_arr[:, j]) for j in range(z_arr.shape[1])]
+                U_z = [
+                    to_pseudo_observations(z_arr[:, j]) for j in range(z_arr.shape[1])
+                ]
                 if order_by_tau:
                     U_z = _order_conditioning_by_tau(U_z, u_y)
                 cache = VineConditioningCache(U_z, cop_template)

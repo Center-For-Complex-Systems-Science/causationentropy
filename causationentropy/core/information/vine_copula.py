@@ -302,7 +302,7 @@ class VineConditioningCache:
                 h_l_r[j], h_r_l[j] = cop_template.h_functions(v_left[j], v_right[j])
             # At the next level, the pair immediately to the left of target uses
             # h_r_l[-1] = F(Z_m | Z_{m-level}, ..., Z_{m-1})
-            self._right_boundary.append(h_l_r[-1])
+            self._right_boundary.append(h_r_l[-1])
             if n_pairs == 1:
                 break
             v_left = h_l_r[:-1]

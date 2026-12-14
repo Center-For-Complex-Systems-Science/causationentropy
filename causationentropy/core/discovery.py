@@ -102,6 +102,7 @@ def discover_network(
         - 'kde': Kernel density estimation
         - 'geometric_knn': Geometric mean k-NN estimator
         - 'poisson': Poisson distribution assumption
+        - 'vine_copula': Nonparametric B-spline partial-copula estimator
     max_lag : int, default=5
         Maximum time lag to consider in causal relationships. The algorithm examines
         lags from 1 to max_lag (inclusive).
@@ -267,6 +268,19 @@ def discover_network(
     G = nx.MultiDiGraph()
     G.add_nodes_from(var_names)
 
+    def edge_conditioning(target_idx, candidate_idx, selected):
+        # Match the standard vine selection's Z_init, without conditioning
+        # on the predictor itself when reporting unselected self-lags.
+        indices = [idx for idx in selected if idx != candidate_idx]
+        if information == "vine_copula" and method == "standard":
+            initial = [
+                idx
+                for idx, (src, _lag) in enumerate(feature_names)
+                if src == target_idx and idx != candidate_idx
+            ]
+            indices = initial + [idx for idx in indices if idx not in initial]
+        return X_lagged[:, indices] if indices else None
+
     # Step 3: Loop over each variable and infer parents from lagged predictors
     selected_sets = []
     for i in range(n):
@@ -354,9 +368,7 @@ def discover_network(
             X_predictor = X_lagged[:, [s]]  # predictor at this lag
             Y_target = Y  # target variable
 
-            # Conditioning set: all other selected predictors for this target
-            other_selected = [idx for idx in S if idx != s]
-            Z_cond = X_lagged[:, other_selected] if other_selected else None
+            Z_cond = edge_conditioning(i, s, S)
 
             # Compute conditional mutual information
             cmi = conditional_mutual_information(
@@ -367,6 +379,10 @@ def discover_network(
                 metric=metric,
                 k=k_means,
                 bandwidth=bandwidth,
+                vine_n_internal=vine_n_internal,
+                vine_deg=vine_deg,
+                vine_lam=vine_lam,
+                vine_grid_size=vine_grid_size,
             )
 
             # Compute p-value using shuffle test
@@ -382,6 +398,10 @@ def discover_network(
                 metric=metric,
                 k_means=k_means,
                 bandwidth=bandwidth,
+                vine_n_internal=vine_n_internal,
+                vine_deg=vine_deg,
+                vine_lam=vine_lam,
+                vine_grid_size=vine_grid_size,
             )
 
             if only_return_significant:
@@ -420,7 +440,7 @@ def discover_network(
                     continue
                 src_var, src_lag = feature_names[cand]
                 X_predictor = X_lagged[:, [cand]]
-                Z_cond = X_lagged[:, S] if S else None
+                Z_cond = edge_conditioning(i, cand, S)
 
                 cmi = conditional_mutual_information(
                     X_predictor,
@@ -430,6 +450,10 @@ def discover_network(
                     metric=metric,
                     k=k_means,
                     bandwidth=bandwidth,
+                    vine_n_internal=vine_n_internal,
+                    vine_deg=vine_deg,
+                    vine_lam=vine_lam,
+                    vine_grid_size=vine_grid_size,
                 )
 
                 test_result = shuffle_test(
@@ -444,6 +468,10 @@ def discover_network(
                     metric=metric,
                     k_means=k_means,
                     bandwidth=bandwidth,
+                    vine_n_internal=vine_n_internal,
+                    vine_deg=vine_deg,
+                    vine_lam=vine_lam,
+                    vine_grid_size=vine_grid_size,
                 )
 
                 G.add_edge(

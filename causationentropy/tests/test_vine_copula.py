@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
 
@@ -8,7 +10,6 @@ from causationentropy.core.information.conditional_mutual_information import (
 from causationentropy.core.information.vine_copula import (
     BivariateBSplineCopula,
     VineConditioningCache,
-    condition_on_vine,
     to_pseudo_observations,
     vine_copula_conditional_mutual_information,
     vine_copula_shuffle_test,
@@ -37,18 +38,128 @@ def test_bivariate_bspline_copula_constraints_and_mi():
     assert mi_dep > mi_ind + 0.2
 
 
-def test_vine_conditioning_cache_matches_sequential_dvine():
-    """VineConditioningCache matches full D-vine Rosenblatt conditioning."""
+def _uncached_dvine_reference(u_target, conditioning, cop):
+    """Fit the full D-vine triangle, independently of the cache."""
+    variables = [*conditioning, u_target]
+    left = {(i, i): u for i, u in enumerate(variables)}
+    right = left.copy()
+    for width in range(1, len(variables)):
+        for i in range(len(variables) - width):
+            j = i + width
+            u = left[i, j - 1]
+            v = right[i + 1, j]
+            cop.fit(u, v)
+            left[i, j], right[i, j] = cop.h_functions(u, v)
+    return right[0, len(variables) - 1]
+
+
+@pytest.mark.parametrize("n_cond", [0, 1, 2, 3, 4])
+def test_vine_conditioning_cache_matches_sequential_dvine(n_cond):
+    """Compare cached conditioning to a full, independently fitted D-vine."""
     rng = np.random.default_rng(7)
     u1 = to_pseudo_observations(rng.standard_normal(300))
     u2 = to_pseudo_observations(0.6 * u1 + 0.4 * rng.standard_normal(300))
     u3 = to_pseudo_observations(0.5 * u2 + 0.5 * rng.standard_normal(300))
+    u4 = to_pseudo_observations(u1**2 + 0.2 * rng.standard_normal(300))
     ut = to_pseudo_observations(0.7 * u3 + 0.3 * u1 + 0.2 * rng.standard_normal(300))
+    conditioning = [u1, u2, u3, u4][:n_cond]
 
-    cop = BivariateBSplineCopula()
-    direct = condition_on_vine(ut, [u1, u2, u3], cop)
-    cached = VineConditioningCache([u1, u2, u3], cop).condition(ut)
-    np.testing.assert_allclose(cached, direct, atol=1e-6)
+    direct = _uncached_dvine_reference(ut, conditioning, BivariateBSplineCopula())
+    cache = VineConditioningCache(conditioning, BivariateBSplineCopula())
+    np.testing.assert_allclose(cache.condition(ut), direct, atol=1e-6, rtol=0)
+    # A second candidate uses the same cache, but independently refits the
+    # complete reference vine (including its conditioning substructure).
+    other = to_pseudo_observations(rng.standard_normal(300))
+    direct = _uncached_dvine_reference(other, conditioning, BivariateBSplineCopula())
+    np.testing.assert_allclose(cache.condition(other), direct, atol=1e-6, rtol=0)
+
+
+@pytest.mark.parametrize("method", ["standard", "alternative"])
+@pytest.mark.parametrize("only_significant", [True, False])
+def test_vine_edge_reporting_matches_selection(monkeypatch, method, only_significant):
+    """Check all reported CMI/shuffle inputs, including unselected self-lags."""
+    rng = np.random.default_rng(53)
+    data = rng.normal(size=(40, 3))
+    max_lag = 2
+    params = {
+        "vine_n_internal": 3,
+        "vine_deg": 2,
+        "vine_lam": 0.04,
+        "vine_grid_size": 15,
+    }
+    # Isolate the reporting layer from stochastic parent selection.
+    select = Mock(return_value=[0, 1])
+    cmi = Mock(return_value=0.42)
+    shuffle = Mock(return_value={"P_value": 0.03})
+    monkeypatch.setattr(
+        "causationentropy.core.discovery.vine_copula_optimal_causation_entropy",
+        select,
+    )
+    monkeypatch.setattr(
+        "causationentropy.core.discovery.conditional_mutual_information", cmi
+    )
+    monkeypatch.setattr("causationentropy.core.discovery.shuffle_test", shuffle)
+
+    graph = discover_network(
+        data,
+        method=method,
+        information="vine_copula",
+        max_lag=max_lag,
+        only_return_significant=only_significant,
+        **params,
+    )
+    features = [(j, lag) for j in range(3) for lag in (1, 2)]
+    lagged = np.column_stack(
+        [data[max_lag - lag : len(data) - lag, j] for j, lag in features]
+    )
+    assert select.call_count == 3
+    selected = {}
+    for target, call in enumerate(select.call_args_list):
+        external = [k for k, (src, _) in enumerate(features) if src != target]
+        initial = [k for k, (src, _) in enumerate(features) if src == target]
+        if method == "standard":
+            selected[target] = external[:2]
+            np.testing.assert_array_equal(call.args[0], lagged[:, external])
+            np.testing.assert_array_equal(call.args[2], lagged[:, initial])
+        else:
+            selected[target] = [0, 1]
+            np.testing.assert_array_equal(call.args[0], lagged)
+            assert call.args[2] is None
+        template = call.kwargs["cop_template"]
+        for key, value in params.items():
+            assert getattr(template, key[len("vine_") :]) == value
+
+    expected_count = 6 if only_significant else 18
+    assert graph.number_of_edges() == cmi.call_count == shuffle.call_count
+    assert graph.number_of_edges() == expected_count
+    for cmi_call, shuffle_call in zip(cmi.call_args_list, shuffle.call_args_list):
+        x, y, z = cmi_call.args
+        target = next(i for i in range(3) if np.array_equal(y[:, 0], data[2:, i]))
+        candidate = next(
+            k for k in range(len(features)) if np.array_equal(x[:, 0], lagged[:, k])
+        )
+        expected = []
+        if method == "standard":
+            expected = [
+                k
+                for k, (src, _) in enumerate(features)
+                if src == target and k != candidate
+            ]
+        expected += [
+            k for k in selected[target] if k != candidate and k not in expected
+        ]
+        np.testing.assert_array_equal(z, lagged[:, expected])
+        for actual, wanted in zip(shuffle_call.args[:3], (x, y, z)):
+            np.testing.assert_array_equal(actual, wanted)
+        assert shuffle_call.args[3] == 0.42
+        for key, value in params.items():
+            assert cmi_call.kwargs[key] == shuffle_call.kwargs[key] == value
+        src, lag = features[candidate]
+        edge_data = graph.get_edge_data(f"X{src}", f"X{target}")
+        edge = next(attrs for attrs in edge_data.values() if attrs["lag"] == lag)
+        assert edge["cmi"] == 0.42 and edge["p_value"] == 0.03
+        if not only_significant:
+            assert edge["significant"] == (candidate in selected[target])
 
 
 def test_cmi_dispatcher_vine_copula_and_validation():

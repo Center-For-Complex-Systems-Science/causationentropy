@@ -251,7 +251,7 @@ def discover_network(
     if T <= max_lag + 2:
         raise ValueError("Time series too short for chosen max_lag.")
 
-    indices = np.arange(max_lag, T - 1)
+    indices = np.arange(max_lag, T - 1)  # this never used?
     # Step 1: Create lagged predictors and corresponding labels
     X_lagged = []
     feature_names = []  # stores (var_idx, lag)
@@ -292,10 +292,12 @@ def discover_network(
             for tau in range(1, max_lag + 1):
                 Z_init.append(series[max_lag - tau : T - tau, i])  # lagged Y_i
             Z_init = np.column_stack(Z_init)  # shape: (T - max_lag, max_lag)
+            # Exclude target's own lagged values from candidate predictors.
+            ext_ids = [
+                idx for idx, (src, _lag) in enumerate(feature_names) if src != i
+            ]
             if information == "vine_copula":
-                ext_ids = [
-                    idx for idx, (src, _lag) in enumerate(feature_names) if src != i
-                ]
+                
                 local_S = vine_copula_optimal_causation_entropy(
                     X_lagged[:, ext_ids],
                     Y,
@@ -308,8 +310,8 @@ def discover_network(
                 )
                 S = [ext_ids[idx] for idx in local_S]
             else:
-                S = standard_optimal_causation_entropy(
-                    X_lagged,
+                local_S = standard_optimal_causation_entropy(
+                    X_lagged[:, ext_ids],
                     Y,
                     Z_init,
                     rng,
@@ -321,6 +323,7 @@ def discover_network(
                     k_means,
                     bandwidth,
                 )
+                S = [ext_ids[idx] for idx in local_S]
         if method == "alternative":
             if information == "vine_copula":
                 S = vine_copula_optimal_causation_entropy(
@@ -369,7 +372,6 @@ def discover_network(
             Y_target = Y  # target variable
 
             Z_cond = edge_conditioning(i, s, S)
-
             # Compute conditional mutual information
             cmi = conditional_mutual_information(
                 X_predictor,

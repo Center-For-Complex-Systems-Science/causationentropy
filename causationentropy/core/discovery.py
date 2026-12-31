@@ -251,7 +251,7 @@ def discover_network(
     if T <= max_lag + 2:
         raise ValueError("Time series too short for chosen max_lag.")
 
-    indices = np.arange(max_lag, T - 1) # this never used?
+    indices = np.arange(max_lag, T - 1)  # this never used?
     # Step 1: Create lagged predictors and corresponding labels
     X_lagged = []
     feature_names = []  # stores (var_idx, lag)
@@ -310,9 +310,7 @@ def discover_network(
             else:
                 # Exclude target's own lagged values from candidate predictors.
                 candidate_ids = [
-                    idx
-                    for idx, (src, _lag) in enumerate(feature_names)
-                    if src != i
+                    idx for idx, (src, _lag) in enumerate(feature_names) if src != i
                 ]
 
                 X_candidates = X_lagged[:, candidate_ids]

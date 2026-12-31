@@ -292,10 +292,12 @@ def discover_network(
             for tau in range(1, max_lag + 1):
                 Z_init.append(series[max_lag - tau : T - tau, i])  # lagged Y_i
             Z_init = np.column_stack(Z_init)  # shape: (T - max_lag, max_lag)
+            # Exclude target's own lagged values from candidate predictors.
+            ext_ids = [
+                idx for idx, (src, _lag) in enumerate(feature_names) if src != i
+            ]
             if information == "vine_copula":
-                ext_ids = [
-                    idx for idx, (src, _lag) in enumerate(feature_names) if src != i
-                ]
+                
                 local_S = vine_copula_optimal_causation_entropy(
                     X_lagged[:, ext_ids],
                     Y,
@@ -308,15 +310,8 @@ def discover_network(
                 )
                 S = [ext_ids[idx] for idx in local_S]
             else:
-                # Exclude target's own lagged values from candidate predictors.
-                candidate_ids = [
-                    idx for idx, (src, _lag) in enumerate(feature_names) if src != i
-                ]
-
-                X_candidates = X_lagged[:, candidate_ids]
-
-                S_local = standard_optimal_causation_entropy(
-                    X_candidates,
+                local_S = standard_optimal_causation_entropy(
+                    X_lagged[:, ext_ids],
                     Y,
                     Z_init,
                     rng,
@@ -328,9 +323,7 @@ def discover_network(
                     k_means,
                     bandwidth,
                 )
-
-                # Map selected candidate indices back to original feature indices.
-                S = [candidate_ids[idx] for idx in S_local]
+                S = [ext_ids[idx] for idx in local_S]
         if method == "alternative":
             if information == "vine_copula":
                 S = vine_copula_optimal_causation_entropy(

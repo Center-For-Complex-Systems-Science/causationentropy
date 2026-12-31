@@ -251,7 +251,7 @@ def discover_network(
     if T <= max_lag + 2:
         raise ValueError("Time series too short for chosen max_lag.")
 
-    indices = np.arange(max_lag, T - 1)
+    indices = np.arange(max_lag, T - 1) # this never used?
     # Step 1: Create lagged predictors and corresponding labels
     X_lagged = []
     feature_names = []  # stores (var_idx, lag)
@@ -308,8 +308,17 @@ def discover_network(
                 )
                 S = [ext_ids[idx] for idx in local_S]
             else:
-                S = standard_optimal_causation_entropy(
-                    X_lagged,
+                # Exclude target's own lagged values from candidate predictors.
+                candidate_ids = [
+                    idx
+                    for idx, (src, _lag) in enumerate(feature_names)
+                    if src != i
+                ]
+
+                X_candidates = X_lagged[:, candidate_ids]
+
+                S_local = standard_optimal_causation_entropy(
+                    X_candidates,
                     Y,
                     Z_init,
                     rng,
@@ -321,6 +330,9 @@ def discover_network(
                     k_means,
                     bandwidth,
                 )
+
+                # Map selected candidate indices back to original feature indices.
+                S = [candidate_ids[idx] for idx in S_local]
         if method == "alternative":
             if information == "vine_copula":
                 S = vine_copula_optimal_causation_entropy(
@@ -369,7 +381,6 @@ def discover_network(
             Y_target = Y  # target variable
 
             Z_cond = edge_conditioning(i, s, S)
-
             # Compute conditional mutual information
             cmi = conditional_mutual_information(
                 X_predictor,

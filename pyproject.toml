@@ -63,6 +63,7 @@ dependencies = [
     "networkx>=2.6.0",
     "matplotlib>=3.4.0",
     "tqdm>=4.60.0",
+    "jupyter (>=1.1.1,<2.0.0)",
 ]
 
 [project.optional-dependencies]
@@ -86,9 +87,6 @@ plotting = [
     "seaborn>=0.11",
     "plotly>=5.0",
     "graphviz>=0.17",
-]
-all = [
-    "causationentropy[dev,docs,plotting]"
 ]
 
 [project.urls]
